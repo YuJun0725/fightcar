@@ -13,7 +13,7 @@ from fightcar.control.drive import drive_output
 from fightcar.models import WheelCommand
 
 
-PERIOD_S = 0.02
+PERIOD_S = 0.05
 MAX_SAMPLE_S = 0.20
 STOP_TIMEOUT_S = 1.0
 STOP = WheelCommand()

@@ -13,7 +13,8 @@ from statistics import median
 import time
 from typing import NamedTuple, Optional
 
-from fightcar.control.drive import drive_output
+from fightcar.control.bus import BusScheduler
+from fightcar.control.drive import DriveController
 from fightcar.models import WheelCommand
 
 
@@ -214,6 +215,30 @@ def sensor_inputs(up, config):
         yield read_raw
     finally:
         up.ADC_IO_Close()
+
+
+@contextmanager
+def drive_output(up, config):
+    bus = BusScheduler(up)
+    drive = DriveController(up, config["drive"], bus)
+    try:
+        up.CDS_Open()
+        drive.stop()
+        for motor_id in drive.ids:
+            up.CDS_SetMode(motor_id, 1)
+            time.sleep(0.1)
+
+        def apply(wheels):
+            drive.request(wheels)
+            bus.pump()
+            return drive.ready
+
+        yield apply
+    finally:
+        try:
+            drive.stop()
+        finally:
+            up.CDS_Close()
 
 
 def sensor_reader(read_raw, front, rear, photo_channel, curve=None):

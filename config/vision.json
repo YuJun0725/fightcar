@@ -2,7 +2,11 @@
   "schema_version": 1,
   "family": "tag36h11",
   "tag_size_m": 0.075,
-  "block_center_offset_m": [0, 0, -0.075],
+  "block_center_offset_m": [
+    0,
+    0,
+    -0.075
+  ],
   "camera": {
     "source": 0,
     "width": 640,
@@ -54,8 +58,12 @@
     "enabled": false,
     "min_tags": 2,
     "max_spread_m": 0.08,
-    "same_id_max_spread_m": 0.03,
+    "same_id_max_spread_m": 0.05,
     "fallback_to_single": true,
-    "blocks": []
+    "blocks": [],
+    "same_id_instances": true,
+    "instance_match_m": 0.15,
+    "instance_separation_m": 0.12,
+    "instance_max_gap_s": 0.4
   }
 }

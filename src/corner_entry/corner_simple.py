@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+import argparse
+import math
+from pathlib import Path
+
+from fightcar import align_test as align
+from fightcar import climb_after_align as climb
+from fightcar import corner_entry as corner
+from fightcar.models import WheelCommand
+
+
+ROOT = Path(__file__).resolve().parent
+ALIGN_TOLERANCE_CM = 4.0
+FORWARD_SECONDS = 2.0
+CORNER_REVERSE_SECONDS = 5.0
+
+
+def positive_cm(text):
+    try:
+        distance = float(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("请输入厘米数") from error
+    if not math.isfinite(distance) or distance <= 0:
+        raise argparse.ArgumentTypeError("距离必须大于 0")
+    return distance
+
+
+def near(distance, limit):
+    return corner.finite(distance) and distance <= limit
+
+
+def front_difference(cm, cfg):
+    return cm["low_right"] - cm["low_left"] - cfg["pair_bias_cm"]
+
+
+def front_is_near(cm, args):
+    return (
+        near(cm["low_left"], args.front_near_cm)
+        and near(cm["low_right"], args.front_near_cm)
+        and near(cm["high"], args.high_near_cm)
+    )
+
+
+def matches_front(cm, cfg, args):
+    return front_is_near(cm, args) and abs(front_difference(cm, cfg)) <= ALIGN_TOLERANCE_CM
+
+
+def find_front(nav, wheels, cfg, args):
+    while True:
+        cm = nav.sample()
+        if matches_front(cm, cfg, args):
+            nav.stop()
+            nav.sleep(climb.TURNAROUND_SETTLE_S)
+            return cm
+
+        nav.apply(wheels)
+        nav.sleep(align.PERIOD_S)
+
+
+def classify_start(cm, args, read):
+    rear = cm["rear"]
+    if rear is None:
+        frame = read()
+        rear = frame.cm["rear"]
+        if rear is None:
+            if frame.range_status["rear"] == "标定范围外":
+                return True, "标定范围外"
+            raise ValueError("ADC6 距离未知，无法判断是否走角落路线")
+
+    rear_text = f"{rear:.2f} cm" if math.isfinite(rear) else "已确认远值"
+    return rear > args.rear_near_cm, rear_text
+
+
+def describe_front(cm, cfg):
+    return (
+        f"ADC1={cm['low_left']:.2f} cm，ADC2={cm['low_right']:.2f} cm，"
+        f"ADC5={cm['high']:.2f} cm，左右差={front_difference(cm, cfg):+.2f} cm"
+    )
+
+
+def drive_to_wall(nav, speed):
+    wheels = WheelCommand(speed, speed)
+    send_deadline = nav.clock() + 1.0
+    stop_at = None
+
+    while stop_at is None or nav.clock() < stop_at:
+        nav.sample()
+        ready = nav.apply(wheels)
+        now = nav.clock()
+        if stop_at is None:
+            if ready:
+                stop_at = now + FORWARD_SECONDS
+            elif now >= send_deadline:
+                raise TimeoutError("靠墙前进轮速发送超时")
+        nav.sleep(align.PERIOD_S)
+
+    nav.stop()
+    nav.sleep(climb.TURNAROUND_SETTLE_S)
+
+
+def run(args, cfg, alignment, ascent, read, apply):
+    sign = climb.straight_command_sign(alignment, ascent)
+
+    def nav_apply(wheels):
+        return apply(WheelCommand(sign * wheels.left, sign * wheels.right))
+
+    nav = corner.Navigator(cfg, ascent, read, nav_apply)
+    nav.deadline = nav.clock() + cfg["timeout_s"]
+    turn_speed = cfg["turn_speed"] if args.turn == "positive" else -cfg["turn_speed"]
+    turn_wheels = WheelCommand(turn_speed, -turn_speed)
+    reverse_speed = cfg["forward_speed"]
+    backward = WheelCommand(-reverse_speed, -reverse_speed)
+
+    try:
+        print(
+            f"第一次自转：ADC1、2 上限 {args.front_near_cm:g} cm，"
+            f"ADC5 上限 {args.high_near_cm:g} cm。"
+            f"左右差容许 ±{ALIGN_TOLERANCE_CM:g} cm。",
+            flush=True,
+        )
+        cm = find_front(nav, turn_wheels, cfg, args)
+        is_corner, rear_text = classify_start(cm, args, read)
+        kind = "角落" if is_corner else "直边"
+        print(f"确认{kind}：{describe_front(cm, cfg)}，ADC6={rear_text}。", flush=True)
+
+        print(f"第一次低速靠墙 {FORWARD_SECONDS:g} 秒，控制值 {args.wall_speed}。", flush=True)
+        drive_to_wall(nav, args.wall_speed)
+
+        if is_corner:
+            print(f"角落倒车：控制值 {reverse_speed}，{CORNER_REVERSE_SECONDS:g} 秒。", flush=True)
+            nav.pulse(backward, CORNER_REVERSE_SECONDS)
+
+            print("第二次找方向：用 ADC1、ADC2、ADC5 判断。", flush=True)
+            cm = find_front(nav, turn_wheels, cfg, args)
+            print(f"第二次进范围：{describe_front(cm, cfg)}。", flush=True)
+            print(f"第二次低速靠墙 {FORWARD_SECONDS:g} 秒，控制值 {args.wall_speed}。", flush=True)
+            drive_to_wall(nav, args.wall_speed)
+
+        print("流程结束，停车。", flush=True)
+    finally:
+        nav.stop()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="用围栏测距判断方向并执行直边或角落路线")
+    parser.add_argument(
+        "--front-near-cm", type=positive_cm, default=25.0,
+        help="ADC1、ADC2 到围栏的近距上限，默认 25 cm",
+    )
+    parser.add_argument(
+        "--high-near-cm", type=positive_cm, default=25.0,
+        help="ADC5 到围栏的近距上限，默认 25 cm",
+    )
+    parser.add_argument(
+        "--rear-near-cm", type=positive_cm, default=40.0,
+        help="首次摆正后 ADC6 判断直边的上限，默认 40 cm",
+    )
+    parser.add_argument("--turn-speed", type=int, default=400,
+                        help="自转控制值，默认 400")
+    parser.add_argument("--wall-speed", type=int, default=400,
+                        help="低速靠墙控制值，默认 180")
+    parser.add_argument("--turn", choices=("positive", "negative"), default="negative",
+                        help="起始自转方向，默认 negative")
+    args = parser.parse_args()
+    if not (1 <= args.turn_speed <= 512 and 1 <= args.wall_speed <= 512):
+        parser.error("--turn-speed 和 --wall-speed 必须在 1 到 512 之间")
+
+    config_dir = ROOT / "config"
+    alignment = align.load(config_dir / "align_test.json")
+    ascent = climb.load(config_dir / "climb_after_align.json")
+    cfg = corner.load(config_dir / "corner_entry.json", alignment, ascent)
+    cfg["turn_speed"] = args.turn_speed
+    corner.require_distance_origins(cfg, alignment)
+
+    from uptech import UpTech
+
+    up = UpTech()
+    with align.sensor_inputs(up, alignment):
+        read = corner.range_reader(up, cfg, alignment, ascent)
+        input("按回车开始实车测试，Ctrl+C 退出：")
+        climb.require_below(lambda: read().gray, ascent)
+
+        with align.drive_output(up, alignment) as apply:
+            run(args, cfg, alignment, ascent, read, apply)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print("\n试车已退出。")
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        raise SystemExit(f"测试结束：{error}")

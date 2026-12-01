@@ -176,7 +176,8 @@ def draw_block_centers(cv2, np, frame, targets, calibration):
         center = int(x), int(y)
         color = (0, 155, 255)
         cv2.drawMarker(frame, center, color, cv2.MARKER_TILTED_CROSS, 16, 2)
-        cv2.putText(frame, f"Block {target['distance_m'] * 100:.1f} cm",
+        label = "B" + target["id"].rsplit(":", 1)[-1] if target["id"].startswith("instance:") else "Block"
+        cv2.putText(frame, f"{label} {target['distance_m'] * 100:.1f} cm",
                     (max(4, center[0] - 45), min(height - 4, center[1] + 22)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 2, cv2.LINE_AA)
 

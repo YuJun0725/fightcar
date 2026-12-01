@@ -16,6 +16,8 @@ POSITION_FILTER_DEFAULTS = {
 MULTI_TAG_FUSION_DEFAULTS = {
     "enabled": False, "min_tags": 2, "max_spread_m": 0.08,
     "fallback_to_single": True, "blocks": [], "same_id_max_spread_m": None,
+    "same_id_instances": False, "instance_match_m": 0.15,
+    "instance_separation_m": 0.12, "instance_max_gap_s": 0.4,
 }
 
 
@@ -86,6 +88,14 @@ def multi_tag_fusion_config(config):
     options = _section(config, "multi_tag_fusion", MULTI_TAG_FUSION_DEFAULTS)
     _boolean(options["enabled"], "multi_tag_fusion.enabled")
     _boolean(options["fallback_to_single"], "multi_tag_fusion.fallback_to_single")
+    _boolean(options["same_id_instances"], "multi_tag_fusion.same_id_instances")
+    for key in ("instance_match_m", "instance_separation_m", "instance_max_gap_s"):
+        _number(options[key], key, positive=True)
+    if options["same_id_instances"]:
+        if options["same_id_max_spread_m"] is None:
+            raise ValueError("同ID多方块需要same_id_max_spread_m")
+        if options["instance_separation_m"] <= 2 * options["same_id_max_spread_m"]:
+            raise ValueError("instance_separation_m 须大于两倍同面中心容差")
     _integer(options["min_tags"], "multi_tag_fusion.min_tags", minimum=2)
     if options["min_tags"] > 6:
         raise ValueError("multi_tag_fusion.min_tags 应为 2～6")
