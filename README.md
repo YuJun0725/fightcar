@@ -108,4 +108,4 @@ py -3 tools/board_dev.py deploy --target diagnostics --dry-run
 - 左右两组电机由驱动器 ID 1、2 控制。速度是开环控制值，不是实测 RPM；当前未接入编码器反馈。
 - 当前实车没有支撑爪舵机，旧框架/仿真保留的支撑爪功能不能直接作为本车配置使用。
 - [实机只读对照](reference/board_baseline/README.md) 保留现场不同的轮向、调度、跟随和视觉版本，供下次连接比较；完整原始快照位于 measurements/board_snapshots/，不进入 Git。
-- 本轮尚未提交或推送 Git，也未部署或启动真实相机、电机。Git 上传内容与保留/删除清单见 LOCAL_CHANGES.md。
+- 整理版位于 GitHub 的 `cleanup/20261201` 分支，尚未合并队友的 main；未部署或启动真实相机、电机。Git 版本对比与保留/删除清单见 LOCAL_CHANGES.md。
