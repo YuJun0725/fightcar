@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from .config import load_config, validate_config
 from .pipeline import VisionPipeline
+from .capture import CameraUnavailable, LatestFrameCapture
 
 
 LOOPBACK = "127.0.0.1"
@@ -176,7 +177,8 @@ def draw_block_centers(cv2, np, frame, targets, calibration):
         center = int(x), int(y)
         color = (0, 155, 255)
         cv2.drawMarker(frame, center, color, cv2.MARKER_TILTED_CROSS, 16, 2)
-        cv2.putText(frame, f"Block {target['distance_m'] * 100:.1f} cm",
+        label = "B" + target["id"].rsplit(":", 1)[-1] if target["id"].startswith("instance:") else "Block"
+        cv2.putText(frame, f"{label} {target['distance_m'] * 100:.1f} cm",
                     (max(4, center[0] - 45), min(height - 4, center[1] + 22)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 2, cv2.LINE_AA)
 
@@ -247,50 +249,53 @@ def preview_payload(frame, result, config, pose_status, *, targets=None, rectifi
     }
 
 
-class CameraUnavailable(RuntimeError):
-    """打开设备或读取视频帧失败。"""
-
-
 def preview_capture(cv2, pipeline, config, preview_fps, state, stopping, rectifier):
-    camera = config["camera"]
-    source = camera["source"]
-    if isinstance(source, str) and source.startswith("/dev/") and not Path(source).exists():
-        raise CameraUnavailable(f"相机设备未连接：{source}")
-    capture = cv2.VideoCapture(source)
+    camera = config['camera']
+    source = camera['source']
+    live = isinstance(source, int) or (isinstance(source, str) and source.startswith('/dev/'))
+    def failed(error):
+        state.fail(str(error), reconnecting=live and isinstance(error, CameraUnavailable))
+    capture = LatestFrameCapture(cv2, camera, stopping, on_failure=failed).start()
+    sequence = skipped = 0
+    next_detection = next_preview = 0.
+    frame_times, preview_times = deque(maxlen=16), deque(maxlen=16)
     try:
-        if not capture.isOpened():
-            raise CameraUnavailable(f"无法打开相机 {source}")
-        width, height = (camera["calibration"]["image_size"] if camera["calibration"] else
-                         (camera["width"], camera["height"]))
-        for prop, value in ((cv2.CAP_PROP_FRAME_WIDTH, width), (cv2.CAP_PROP_FRAME_HEIGHT, height),
-                            (cv2.CAP_PROP_FPS, camera["fps"]), (cv2.CAP_PROP_BUFFERSIZE, 1)):
-            capture.set(prop, value)
-        next_detection = next_preview = 0.0
-        frame_times, preview_times = deque(maxlen=16), deque(maxlen=16)
         while not stopping.is_set():
-            ok, frame = capture.read()
-            stamp = time.monotonic()
-            if not ok or frame is None:
-                raise CameraUnavailable("相机读帧失败")
-            if stamp < next_detection:
+            remaining = next_detection - time.monotonic()
+            if remaining > 0:
+                stopping.wait(min(remaining, .05))
                 continue
-            next_detection = stamp + 0.9 / camera["fps"]
+            packet = capture.wait_latest(sequence)
+            if packet is None:
+                continue
+            skipped += max(0, packet.sequence - sequence - 1)
+            sequence = packet.sequence
+            stamp, frame = packet.timestamp_s, packet.image
+            started = time.monotonic()
+            next_detection = started + 1 / camera['fps']
             result = pipeline.detect(frame, timestamp_s=stamp)
+            detect_ms = (time.monotonic() - started) * 1000
             targets = target_payload(result, config, pipeline.pose_status)
-            state.publish_targets(targets, stamp)
             now = time.monotonic()
-            detect_ms = (now - stamp) * 1000
-            frame_times.append(stamp)
+            frame_times.append(now)
+            targets.update(capture_fps=packet.capture_fps, detect_fps=rate(frame_times),
+                           detect_ms=detect_ms, frame_age_ms=(now-stamp)*1000, skipped_frames=skipped)
+            if not capture.commit(lambda: state.publish_targets(targets, stamp)):
+                break
             if now < next_preview:
                 continue
             next_preview = now + 1 / preview_fps
             preview_times.append(now)
             payload = preview_payload(frame, result, config, pipeline.pose_status,
                                       targets=targets, rectifier=rectifier)
-            payload.update(detect_ms=detect_ms, detect_fps=rate(frame_times), preview_fps=rate(preview_times))
-            state.publish(payload, stamp, frame)
+            payload.update(preview_fps=rate(preview_times))
+            if not capture.commit(lambda: state.publish(payload, stamp, frame)):
+                break
+    except Exception as error:
+        failed(error)
+        raise
     finally:
-        capture.release()
+        capture.close()
 
 
 def run_camera(config, preview_fps, state, stopping):
@@ -356,14 +361,17 @@ def main(argv=None):
         stopping = threading.Event()
         with start_server(state, args.port) as server:
             worker = threading.Thread(target=run_camera, args=(config, args.preview_fps, state, stopping),
-                                      daemon=True, name="camera-preview")
+                                      daemon=True, name="camera-detect")
             worker.start()
             print(f"相机预览已启动：http://{LOOPBACK}:{args.port}，按 Ctrl+C 退出", flush=True)
             try:
                 server.serve_forever(poll_interval=0.2)
             finally:
                 stopping.set()
-                worker.join(timeout=2)
+                state.fail("相机预览已停止")
+                worker.join(timeout=4)
+                if worker.is_alive():
+                    print("相机线程仍未退出，请结束进程后再重启预览", file=sys.stderr, flush=True)
         return 0
     except KeyboardInterrupt:
         return 130

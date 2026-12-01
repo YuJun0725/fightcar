@@ -7,39 +7,13 @@ import math
 import signal
 import time
 
+if __package__:
+    from .motor_control import wheel_speeds, send, stop, REFRESH_INTERVAL
+else:
+    from motor_control import wheel_speeds, send, stop, REFRESH_INTERVAL
+
 VERSION = "3.1"
-COMMAND_GAP = 0.05     # 总线指令间隔，避免两路连续发送过密
-REFRESH_INTERVAL = 0.1
 KEY_TIMEOUT = 0.6     # 终端没有松键事件，使用按键超时停车
-
-
-def wheel_speeds(action, speed, spin_speed, width, radius):
-    """直行/弧线使用speed，原地旋转单独使用spin_speed。"""
-    inner = round(speed * (radius - width / 2) / (radius + width / 2))
-    return {
-        "w": (speed, speed), "s": (-speed, -speed),
-        "a": (-spin_speed, spin_speed), "d": (spin_speed, -spin_speed),
-        "j": (inner, speed), "l": (speed, inner),
-    }.get(action, (0, 0))
-
-
-def send(up, ids, wheels, reverse=False):
-    """右电机安装方向相反，只在这里把右轮速度取反。"""
-    sign = -1 if reverse else 1
-    for motor_id, speed in zip(ids, (wheels[0], -wheels[1])):
-        up.CDS_SetSpeed(motor_id, sign * speed)
-        time.sleep(COMMAND_GAP)
-
-
-def stop(up, ids):
-    # 两路各停两次；某一路出错仍继续尝试另一路。
-    for _ in range(2):
-        for motor_id in ids:
-            try:
-                up.CDS_SetSpeed(motor_id, 0)
-            except Exception as error:
-                print(f"Stop ID {motor_id} failed: {error}")
-            time.sleep(COMMAND_GAP)
 
 
 def control(screen, up, args):

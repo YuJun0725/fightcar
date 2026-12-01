@@ -127,8 +127,9 @@
       item.append(detail);
       numbers.append(item);
     }
-    stats.textContent = '识别 ' + fmt(data.detect_fps) + ' fps · ' + fmt(data.detect_ms) +
-      ' ms/帧 ｜ 预览 ' + fmt(data.preview_fps) + ' fps · ' + fmt(data.preview_ms) + ' ms/帧';
+    stats.textContent = '采集 ' + fmt(data.capture_fps) + ' fps ｜ 识别 ' + fmt(data.detect_fps) + ' fps · ' + fmt(data.detect_ms) +
+      ' ms/帧 ｜ 数据年龄 ' + fmt(data.frame_age_ms) + ' ms ｜ 跳过旧帧 ' + (data.skipped_frames || 0) +
+      ' ｜ 预览 ' + fmt(data.preview_fps) + ' fps · ' + fmt(data.preview_ms) + ' ms/帧';
     notes.hidden = data.warnings.length === 0;
     notes.textContent = data.warnings.join('；');
   }

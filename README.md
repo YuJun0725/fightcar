@@ -1,128 +1,111 @@
 # FightCar 格斗小车
 
-基于鲁班猫 Ubuntu 开发板的四轮格斗小车项目。目前围绕底盘运动控制展开，支持通过 SSH 终端键盘或 Windows 上位机操作小车，用于行驶、转向和运动参数调试。
+鲁班猫 Ubuntu 实车控制、Windows 调试工具与 3D 运动学仿真项目。
 
-## 小车组成
+## 当前主线
 
-| 部分 | 说明 |
-|---|---|
-| 主控 | 鲁班猫开发板，运行 Ubuntu 和 Python 控制程序 |
-| 底盘 | 四个电机，左右两侧各两个电机 |
-| 驱动 | 两个驱动器，每个负责一侧电机；软件默认左侧 ID 1、右侧 ID 2 |
-| 操作端 | Windows 电脑，通过 SSH 终端或图形上位机控制 |
-| 硬件接口 | 板端厂商库 `libuptech.so` 及 Python 接口 |
-
-小车通过左右两侧的速度差实现转向。当前采用开环控制，没有接入轮速反馈；程序中的速度是驱动控制值，不能直接当作 RPM。电机完整型号和驱动器实物型号仍待确认，参考资料中的驱动器说明为 BDMC1203。
-
-## 控制功能
-
-目前程序提供以下功能：
-
-- 前进、后退和停车。
-- 原地向左、向右旋转，旋转速度可独立设置。
-- 按设定半径向前转弯，可调整轮距和转弯半径。
-- 运行中调整行驶速度、旋转速度和转弯参数。
-- 松键超时、换向、断线和程序退出时请求停车。
-- 在电脑上使用模拟模式体验上位机操作。
-
-转弯半径由左右轮控制值估算，实际轨迹会受轮距、地面摩擦和电机差异影响。
-
-## 使用前准备
-
-实车控制需要开发板已安装配套厂商库，并能通过 SSH 登录。连接参数保存在 [config/board.json](config/board.json)，当前为 `bcsh@192.168.3.88`，板端代码目录为 `~/hsy/ceshi`。
-
-以下实车命令按板端四个脚本已放入该目录编写；若复制的是整个项目，请先进入项目的 `src/board/`。首次测试应架空车轮，键盘控制、上位机服务和单路电机测试每次只运行一个。
-
-## 方式一：SSH 键盘控制
-
-在 Windows 终端连接开发板：
-
-```powershell
-ssh bcsh@192.168.3.88
+```text
+鲁班猫相机 → web_preview → 本机 HTTP 目标接口
+                              ↓
+match_run → corner_entry/entry_for_match → platform_entry → 登台后检查后光电
+    └────────────────────────────────────────────────────→ push_test
+                                                              ├─ approach_test：搜索、对准、靠近
+                                                              ├─ target_selection：多块选择、锁定
+                                                              └─ push_cycles / patrol_search：下一轮与无目标换位
 ```
 
-进入板端程序目录并启动：
+识别、位置计算和电机控制都在鲁班猫上。Windows 通过 SSH 转发查看预览，不承担识别计算。`app.py` 是另行保留的旧分层框架，也是仿真使用的入口；它与当前 `match_run` 专项主线不同。
+
+## 文件夹分工
+
+```text
+fightcar/
+├── src/
+│   ├── fightcar/          当前搜块推块、视觉、共用控制/保护和旧分层框架
+│   ├── board/             键盘/电机/传感器诊断与独立试验
+│   │   └── corner_entry/  隔离的现场摆正登台程序、依赖及标定
+│   ├── desktop/           Windows 上位机、相机预览、标定和采集工具
+│   └── simulation/        电脑端 3D 运动学仿真
+├── config/                通用参数、相机参数、电脑端 SSH 设置
+├── tools/                 电脑端备份/同步/打包工具
+├── tests/
+│   ├── src/               自动化测试
+│   └── log/               实验数据、曲线与 LaTeX 报告
+├── reference/             老师/厂商资料、比赛规则
+│   └── board_baseline/    板端独有改动与实测参数的只读对照，不部署
+├── stepmotor_control/     线性滑台/步进电机实验工具
+├── measurements/          原始快照、实测记录、相机照片及备份，不进 Git
+├── LOCAL_CHANGES.md       本轮保留/删除/改名清单及下次板端同步步骤
+└── .venv-vision/ .venv-sim/ 本机运行环境，不进 Git、不部署
+```
+
+完整文件用途见 [源码索引](src/README.md)、[板端工具](src/board/README.md)、[隔离登台环境](src/board/corner_entry/README.md)、[电脑端工具](src/desktop/README.md)。
+
+## 常用入口
+
+| 用途 | 本地源码 | 参数 |
+|---|---|---|
+| 摆正登台→搜块推块 | [match_run.py](src/fightcar/match_run.py) | config/match_run.json；台上阶段还读取推块/靠近/光电配置 |
+| 实际摆正、角落移位、倒车登台 | [platform_entry.py](src/board/corner_entry/platform_entry.py) | 组合入口传入参数及隔离目录 config/ |
+| 搜块靠近、推行、恢复、循环 | [push_test.py](src/fightcar/push_test.py) | config/push_test.json、approach_test.json、edge_stop.json |
+| 独立搜块靠近 | [approach_test.py](src/fightcar/approach_test.py) | config/approach_test.json |
+| 相机识别、网页预览 | [web_preview.py](src/fightcar/vision/web_preview.py) | config/vision.json |
+| 视觉围栏摆正试验 | [wall_align_test.py](src/fightcar/wall_align_test.py) | config/wall_align_test.json |
+| 前光电先确认再停 | [edge_confirm_first.py](src/board/edge_confirm_first.py) | 原 drop.py，常量及 edge_stop.json |
+| 前光电先停再复核 | [edge_stop_first.py](src/board/edge_stop_first.py) | 原 drop_copy.py，常量及 edge_stop.json |
+| 固定出发位冲台 | [launch_enter.py](src/board/launch_enter.py)、[launch_sensor.py](src/board/launch_sensor.py) | 共用 fightcar/launch_test.py；不被 match_run 调用 |
+| 最早前后测距曲线摆正 | [align_test.py](src/fightcar/align_test.py) | config/align_test.json；隔离目录也有现场副本 |
+| 键盘遥控 | [keyboard_car.py](src/board/keyboard_car.py) | --speed、--spin-speed 等命令行参数 |
+| Windows 相机与标定 | [电脑端说明](src/desktop/README.md) | 双击对应 .cmd |
+| 3D 仿真 | [仿真说明](src/simulation/README.md) | config/simulation.json；复用旧 app 框架 |
+
+## 搜索模式统一切换
+
+`push_test`、`approach_test`、`match_run` 都支持 `--search-mode step`（分段转停）或 `--search-mode continuous`（连续自转）。省略时读取 approach_test.json 的 search_mode，当前通用配置是 step。命令行仅覆盖本次运行，不写回文件。
+
+板端更新到本轮版本后，常用命令如下。相机服务与运动程序分别占一个终端：
 
 ```bash
 cd ~/hsy/ceshi
-sudo python3 keyboard_car.py --speed 300 --spin-speed 200
+.venv-vision/bin/python -m fightcar.vision.web_preview --camera 0
 ```
 
-按住动作键控制小车，按键含义如下：
+```bash
+cd ~/hsy/ceshi
+# 从台下摆正登台，再推块
+sudo python3 -m fightcar.match_run --hardware --speed 400 --push-speed 400 --search-mode step
+# 已在台上，独立循环推块，连续搜索
+sudo python3 -m fightcar.push_test --hardware --loop --speed 400 --push-speed 400 --search-mode continuous
+```
 
-| 按键 | 功能 |
-|---|---|
-| W / S 或 ↑ / ↓ | 前进 / 后退 |
-| A / D 或 ← / → | 原地左旋 / 右旋 |
-| J / L | 按设定半径向前左转 / 右转 |
-| 空格 | 停车 |
-| + / - | 增大 / 减小行驶速度 |
-| R / F | 增大 / 减小旋转速度 |
-| [ / ] | 减小 / 增大转弯半径 |
-| Q 或 Ctrl+C | 退出并尝试停车 |
+`match_run` 默认从台下开始，登台期间不读后 IO4/IO6；停车后确认后光电再进入推块。已在台上使用 `--start-on-platform`。两路后光电检测到近处表面不等于绝对证明已登台，出发区也可能出现相同电平。
 
-终端模式约 0.6 秒没有收到动作按键后请求停车。行驶和旋转速度范围均为 1～1023；默认轮距 0.30 m、半径 0.50 m 为示例值，使用时应按实际小车调整。
+## 电脑验证与部署
 
-## 方式二：Windows 上位机控制
-
-1. 在 Windows 终端建立 SSH 隧道：
-
-   ```powershell
-   ssh -L 8765:127.0.0.1:8765 bcsh@192.168.3.88
-   ```
-
-2. 在该 SSH 终端中启动板端服务，保持终端打开：
-
-   ```bash
-   cd ~/hsy/ceshi
-   sudo python3 motor_server.py
-   ```
-
-3. 在 Windows 另一个终端进入项目根目录，启动上位机：
-
-   ```powershell
-   py -3 src/desktop/windows_client.py
-   ```
-
-也可双击 `src/desktop/启动上位机.cmd`。在窗口中连接 `127.0.0.1:8765`，即可操作方向按钮，实时设置行驶速度、旋转速度、轮距和半径。上位机通过 SSH 隧道发送指令，由开发板计算左右轮控制值并调用电机接口。
-
-## 电脑模拟
-
-在项目根目录打开两个 Windows 终端，分别运行：
+在 Windows 项目根目录先运行流程模拟：
 
 ```powershell
-py -3 src/board/motor_server.py --simulate
+$env:PYTHONPATH = "src"
+py -3 -B -m fightcar.match_run
 ```
+
+3D 仿真双击 [启动3D仿真.cmd](src/desktop/启动3D仿真.cmd)。两个实验边缘脚本和 launch_enter/launch_sensor 默认会访问真实硬件，不用于电脑流程模拟。
+
+同步按明确清单选目标，默认 motor 是旧遥控，不是比赛组合流程：
 
 ```powershell
-py -3 src/desktop/windows_client.py
+py -3 tools/board_dev.py deploy --target match --dry-run
+py -3 tools/board_dev.py deploy --target vision --dry-run
+py -3 tools/board_dev.py deploy --target diagnostics --dry-run
 ```
 
-上位机连接 `127.0.0.1:8765`，可检查操作界面和指令通信。模拟模式不加载电机库，也不控制真实电机。
+`--dry-run` 不联网、不控制电机。实际部署前见 [LOCAL_CHANGES.md](LOCAL_CHANGES.md)。当前板端尚未应用本轮改名和清理；本地通用源码/配置与现场版本存在已记录差异，不能整目录覆盖。
 
-## 传感器实验软件
+同步不上传桌面、仿真、测试、照片、原始记录或参考资料。已有不同的标定、厂商接口、主轮向/发送器和隔离登台依赖会保留并列为 preserved，随后按现场版本合并。工具不会自动删除板端旧文件。
 
-独立实验上位机支持光电开关、距离和灰度传感器的多通道采集、实时曲线、静态点统计、运动标记、距离标定、历史对比及 CSV/PNG 保存。实验类型对应[传感器测试方案](tests/传感器测试方案.md)中的十二项测试。
+## 其他说明
 
-电脑上体验模拟采集：
-
-```powershell
-py -3 -m pip install -r src/desktop/requirements.txt
-py -3 src/desktop/sensor_client.py --simulate
-```
-
-实物采集使用独立的 `sensor_server.py` 与 SSH 隧道端口 8766；轨道由用户手动操作，软件计算的位置会标明“估计”。部署及操作步骤见 [Windows 上位机说明](src/desktop/README.md)。默认实验记录在按需生成的 `measurements/`，不提交 Git。
-
-## 当前进展
-
-实车已反馈前进、后退正常。原地旋转曾出现仅一侧转动的情况，近似原地转弯对照后反馈两侧可转动，但 A/D 是否完全恢复、左右速度差异及故障根因仍待进一步验证。
-
-当前重点是底盘控制与调试。老师提供的视觉识别、传感器和比赛策略示例保存在 `reference/`，尚未整合为本车的自动格斗功能。
-
-## 相关说明
-
-- [传感器测试方案](tests/传感器测试方案.md)：光电开关、距离和灰度传感器的测试、标定与数据分析。
-- [程序总览](src/README.md)：鲁班猫程序与 Windows 上位机的分工。
-- [连接配置](config/README.md)：开发板地址、SSH 端口和代码目录。
-- [开发工具](tools/README.md)：代码同步、快照与打包工具。
-- [参考资料](reference/README.md)：实验指导、接线资料、驱动器手册和老师示例。
+- 左右两组电机由驱动器 ID 1、2 控制。速度是开环控制值，不是实测 RPM；当前未接入编码器反馈。
+- 当前实车没有支撑爪舵机，旧框架/仿真保留的支撑爪功能不能直接作为本车配置使用。
+- [实机只读对照](reference/board_baseline/README.md) 保留现场不同的轮向、调度、跟随和视觉版本，供下次连接比较；完整原始快照位于 measurements/board_snapshots/，不进入 Git。
+- 本轮尚未提交或推送 Git，也未部署或启动真实相机、电机。Git 上传内容与保留/删除清单见 LOCAL_CHANGES.md。

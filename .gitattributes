@@ -1,0 +1,5 @@
+# Documents and the vendor library must retain their original bytes.
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.so binary

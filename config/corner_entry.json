@@ -1,0 +1,381 @@
+{
+  "adc": {
+    "low_left": 1,
+    "low_right": 2,
+    "high": 5,
+    "left": 3,
+    "right": 4,
+    "rear": 6
+  },
+  "calibration_overrides": {
+    "left": {
+      "points": [
+        [
+          1600.0,
+          7.0
+        ],
+        [
+          1180.0,
+          9.0
+        ],
+        [
+          976.0,
+          11.0
+        ],
+        [
+          801.0,
+          13.0
+        ],
+        [
+          646.0,
+          15.0
+        ],
+        [
+          505.0,
+          17.0
+        ],
+        [
+          491.0,
+          19.0
+        ],
+        [
+          443.0,
+          21.0
+        ],
+        [
+          391.0,
+          23.0
+        ],
+        [
+          370.0,
+          25.0
+        ],
+        [
+          316.0,
+          27.0
+        ],
+        [
+          290.0,
+          29.0
+        ],
+        [
+          274.0,
+          31.0
+        ],
+        [
+          252.0,
+          33.0
+        ]
+      ],
+      "source": "measurements/distance_calibration/board_tables_20261124/3号标定.csv",
+      "source_sha256": "763b3aead2373167311b485e53e1f8739343e4dab5b57f5eba64504376e320f9",
+      "distance_reference": "sensor_cm"
+    },
+    "right": {
+      "points": [
+        [
+          2577.0,
+          7.0
+        ],
+        [
+          2467.0,
+          9.0
+        ],
+        [
+          2140.0,
+          11.0
+        ],
+        [
+          1779.0,
+          13.0
+        ],
+        [
+          1624.0,
+          15.0
+        ],
+        [
+          1442.0,
+          17.0
+        ],
+        [
+          1287.0,
+          19.0
+        ],
+        [
+          1195.0,
+          21.0
+        ],
+        [
+          1074.0,
+          23.0
+        ],
+        [
+          1003.0,
+          25.0
+        ],
+        [
+          942.0,
+          27.0
+        ],
+        [
+          873.0,
+          29.0
+        ],
+        [
+          833.0,
+          31.0
+        ],
+        [
+          774.0,
+          33.0
+        ]
+      ],
+      "source": "measurements/distance_calibration/board_tables_20261124/4号标定.csv",
+      "source_sha256": "03639f9524deb388ef4dc7622c99d0e15acb0854c1c6c62d23044e2795dead71",
+      "distance_reference": "sensor_cm"
+    },
+    "low_left": {
+      "points": [
+        [
+          573.0,
+          1.0
+        ],
+        [
+          604.0,
+          3.0
+        ],
+        [
+          638.0,
+          5.0
+        ],
+        [
+          673.0,
+          7.0
+        ],
+        [
+          703.0,
+          9.0
+        ],
+        [
+          749.0,
+          11.0
+        ],
+        [
+          785.0,
+          13.0
+        ],
+        [
+          848.0,
+          15.0
+        ],
+        [
+          898.0,
+          17.0
+        ],
+        [
+          991.0,
+          19.0
+        ],
+        [
+          1069.0,
+          21.0
+        ],
+        [
+          1157.0,
+          23.0
+        ],
+        [
+          1309.0,
+          25.0
+        ],
+        [
+          1480.0,
+          27.0
+        ]
+      ],
+      "source": "measurements/distance_calibration/board_tables_20261124/前方3个.csv",
+      "source_sha256": "9ee5ef299052ce7697fe6dfc774c1b22ae14bf6c68adaa3d092814001426a3ff",
+      "distance_reference": "rear_gap_cm",
+      "distance_offset_cm": 41.0,
+      "distance_basis_note": "Operator: rear-to-step gap 1 cm, front-low probes to fence approximately 40 cm. Output uses the front-low reference plane."
+    },
+    "low_right": {
+      "points": [
+        [
+          200.0,
+          1.0
+        ],
+        [
+          246.0,
+          3.0
+        ],
+        [
+          258.0,
+          5.0
+        ],
+        [
+          282.0,
+          7.0
+        ],
+        [
+          301.0,
+          9.0
+        ],
+        [
+          329.0,
+          11.0
+        ],
+        [
+          344.0,
+          13.0
+        ],
+        [
+          373.0,
+          15.0
+        ],
+        [
+          393.0,
+          17.0
+        ],
+        [
+          440.0,
+          19.0
+        ],
+        [
+          473.0,
+          21.0
+        ],
+        [
+          524.0,
+          23.0
+        ],
+        [
+          607.0,
+          25.0
+        ],
+        [
+          705.0,
+          27.0
+        ]
+      ],
+      "source": "measurements/distance_calibration/board_tables_20261124/前方3个.csv",
+      "source_sha256": "9ee5ef299052ce7697fe6dfc774c1b22ae14bf6c68adaa3d092814001426a3ff",
+      "distance_reference": "rear_gap_cm",
+      "distance_offset_cm": 41.0,
+      "distance_basis_note": "Operator: rear-to-step gap 1 cm, front-low probes to fence approximately 40 cm. Output uses the front-low reference plane."
+    },
+    "high": {
+      "points": [
+        [
+          307.0,
+          11.0
+        ],
+        [
+          336.0,
+          13.0
+        ],
+        [
+          367.0,
+          15.0
+        ],
+        [
+          400.0,
+          17.0
+        ],
+        [
+          449.0,
+          19.0
+        ],
+        [
+          498.0,
+          21.0
+        ],
+        [
+          533.0,
+          23.0
+        ],
+        [
+          626.0,
+          25.0
+        ],
+        [
+          710.0,
+          27.0
+        ]
+      ],
+      "source": "measurements/distance_calibration/board_tables_20261124/前方3个.csv",
+      "source_sha256": "9ee5ef299052ce7697fe6dfc774c1b22ae14bf6c68adaa3d092814001426a3ff",
+      "distance_reference": "rear_gap_cm",
+      "distance_offset_cm": 41.0,
+      "note": "Rear-gap rows 1-9 cm overlap in ADC and are excluded; accepted ADC range 307-710, rear-gap reference 11-27 cm.",
+      "distance_basis_note": "Operator: rear-to-step gap 1 cm, front-low probes to fence approximately 40 cm. Output uses the front-low reference plane."
+    }
+  },
+  "far_adc_bands": {
+    "left": [
+      19,
+      41
+    ],
+    "right": [
+      223,
+      494
+    ],
+    "high": [
+      28,
+      242
+    ]
+  },
+  "pair_bias_cm": 0.0,
+  "equal_cm": 0.5,
+  "stable_band_cm": 2.0,
+  "probe_delta_cm": 3.0,
+  "probe_max_delta_cm": 11.0,
+  "probe_mean_change_cm": 5.0,
+  "step_max_cm": 48.0,
+  "wall_match_cm": 7.0,
+  "side_near_cm": 62.0,
+  "far_cm": 65.0,
+  "front_clearance_cm": 15.0,
+  "side_clearance_cm": 15.0,
+  "lane_margin_cm": 15.0,
+  "far_lane_steps": 6,
+  "wall_rise_cm": 1.5,
+  "wall_drift_cm": 4.0,
+  "turn_speed": 320,
+  "forward_speed": 180,
+  "turn_pulse_s": 0.12,
+  "drive_pulse_s": 0.15,
+  "timeout_s": 60.0,
+  "far_sample_source": {
+    "path": "measurements/distance_calibration/board_tables_20261124/20261124_193847_285070_far_adc345.json",
+    "sha256": "9b8eb20aef90b83e5df17897b35ec392f5f1b1730cbaac77619f8613b0379693",
+    "minimum_clearance_cm": 80,
+    "summary": {
+      "left": {
+        "band": [
+          19,
+          41
+        ],
+        "matched_frames": 100,
+        "frames": 100
+      },
+      "right": {
+        "band": [
+          223,
+          494
+        ],
+        "matched_frames": 100,
+        "frames": 100
+      },
+      "high": {
+        "band": [
+          28,
+          242
+        ],
+        "matched_frames": 87,
+        "frames": 100
+      }
+    },
+    "note": "High sensor band excludes all ADC levels also present in the supplied front calibration table."
+  }
+}

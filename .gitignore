@@ -4,7 +4,13 @@ dist/
 archive/
 *.log
 .venv/
+.venv-vision/
+.venv-sim/
 measurements/
+
+# Temporary browser preview profiles and scratch files
+/fightcar-webpreview-*/
+/.tmp_*
 
 # Local agent instructions, handoff notes and working data
 AGENTS.md

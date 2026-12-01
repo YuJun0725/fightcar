@@ -7,6 +7,7 @@ import math
 from statistics import mean, median
 
 from .config import position_filter_config, multi_tag_fusion_config
+from .instances import InstanceTracker, group_faces
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,8 @@ class PositionProcessor:
     def reset(self):
         self.history = {}
         self.last_timestamp = None
+        self.instance_tracker = (InstanceTracker(self.fusion["instance_match_m"], self.fusion["instance_max_gap_s"])
+                                 if self.fusion["same_id_instances"] else None)
 
     def _identity(self, detection):
         mapped = self.mapping.get(detection.tag_id) if detection.family == self.family else None
@@ -121,6 +124,17 @@ class PositionProcessor:
         self.history = {key: value for key, value in self.history.items()
                         if timestamp_s - value[1] <= self.filter["reset_after_s"]}
         detections = list(detections)
+        instance_groups = {}
+        if self.instance_tracker is not None:
+            eligible = {(d.family, d.tag_id) for d in detections
+                        if d.pose is not None and d.pose.block_position_m is not None}
+            remaining = []
+            for d in detections:
+                if d.family == self.family and d.tag_id not in self.mapping and (d.family, d.tag_id) in eligible:
+                    instance_groups.setdefault((d.family, d.tag_id), []).append(d)
+                else:
+                    remaining.append(d)
+            detections = remaining
         counts = Counter((d.family, d.tag_id) for d in detections)
         warnings, estimates, groups = [], [], {}
         duplicates = {}
@@ -134,6 +148,14 @@ class PositionProcessor:
                                                method, source, tuple(rejected)))
 
         max_spread = self.fusion["same_id_max_spread_m"]
+        if self.instance_tracker is not None:
+            candidates = []
+            for identity, faces in instance_groups.items():
+                groups_for_id, messages = group_faces(faces, max_spread, self.fusion["instance_separation_m"], _same_id_cube_center)
+                warnings.extend(messages)
+                candidates.extend((identity, point, ids, source) for point, ids, source in groups_for_id)
+            for identity, point, ids, source in self.instance_tracker.update(candidates, timestamp_s):
+                emit(identity, "block", ids, point, source)
         for identity, repeated in sorted(duplicates.items()):
             point = None
             if max_spread is not None and identity.startswith("tag:"):

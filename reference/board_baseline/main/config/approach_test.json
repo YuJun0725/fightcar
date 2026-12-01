@@ -1,0 +1,21 @@
+{
+  "target_tag_id": 0,
+  "stop_distance_m": 0.5,
+  "search_speed": 450,
+  "turn_speed": 400,
+  "forward_speed": 450,
+  "follow_turn_speed": 600,
+  "follow_forward_speed": 450,
+  "follow_stop_distance_m": 0.1,
+  "align_deg": 13.0,
+  "timeout_s": 25.0,
+  "lost_timeout_s": 1.0,
+  "forward_sign": -1,
+  "search_mode": "step",
+  "search_turn_s": 0.2,
+  "search_pause_s": 0.5,
+  "steer_deadband_deg": 2.0,
+  "steer_realign_deg": 30.0,
+  "steer_gain": 8.0,
+  "steer_acquire_deg": 25.0
+}

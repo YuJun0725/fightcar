@@ -9,8 +9,11 @@ import signal
 import socket
 import time
 
-# 板端程序集中放在同一目录，直接复用键盘程序的运动控制函数。
-from keyboard_car import wheel_speeds, send, stop, REFRESH_INTERVAL
+# 独立共享模块同时支持源目录包导入和板端平铺脚本运行。
+if __package__:
+    from .motor_control import wheel_speeds, send, stop, REFRESH_INTERVAL
+else:
+    from motor_control import wheel_speeds, send, stop, REFRESH_INTERVAL
 
 WATCHDOG = 0.7
 DEFAULT = dict(action="", speed=200, spin_speed=150, track_width=0.30, radius=0.50)
@@ -33,7 +36,7 @@ def validate(packet):
 
 
 class Controller:
-    """所有硬件调用都在服务端同一线程执行，复用原键盘程序的映射。"""
+    """所有硬件调用都在服务端同一线程执行，使用共享电机控制模块。"""
     def __init__(self, up, ids=(1, 2), reverse=False):
         self.up, self.ids, self.reverse = up, ids, reverse
         self.previous = (0, 0)

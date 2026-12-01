@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "drive": {"left_id": 1, "right_id": 2, "reverse": false, "refresh_s": 0.1},
+  "support": {
+    "ids": [5, 6, 7, 8],
+    "speed": 600,
+    "command_gap_s": 0.05,
+    "poses": {
+      "stowed": [424, 600, 600, 424],
+      "front": [980, 44, 600, 424],
+      "rear": [424, 600, 44, 980]
+    }
+  },
+  "sensors": {
+    "photo_channels": [0, 1, 2, 3],
+    "edge_photo": {
+      "channels": [4, 5, 6, 7],
+      "active_level": 1
+    },
+    "distance_channels": [0, 1, 2, 3],
+    "wall_thresholds": [150, 150, 150, 150],
+    "distance_filter": {
+      "method": "median",
+      "window": 3,
+      "alpha": 0.7,
+      "reset_after_s": 0.25
+    },
+    "gray_channels": [4, 5],
+    "gray_on": [1700, 1700],
+    "gray_off": [1400, 1400],
+    "photo_active_level": 0,
+    "confirm_s": 0.3
+  },
+  "climb": {
+    "search_speed": 150,
+    "align_speed": 180,
+    "approach_speed": 250,
+    "climb_speed": 350,
+    "locate_timeout_s": 8.0,
+    "align_timeout_s": 8.0,
+    "prepare_s": 0.4,
+    "approach_s": 0.7,
+    "lift_leading_s": 1.0,
+    "retract_s": 0.3,
+    "lift_trailing_s": 1.0,
+    "settle_s": 1.0,
+    "verify_timeout_s": 2.0
+  },
+  "climb_alignment": {
+    "enabled": false,
+    "scan_speed": 70,
+    "seek_speed": 20,
+    "drop_ratio": 0.04,
+    "peak_drop_adc": 1.0,
+    "min_span_adc": 8.0,
+    "settle_s": 0.12,
+    "timeout_s": 18.0
+  },
+  "edge_avoidance": {
+    "speed": 150,
+    "turn_speed": 150,
+    "retreat_s": 0.4,
+    "advance_s": 0.4,
+    "turn_s": 0.3,
+    "clear_s": 0.2,
+    "timeout_s": 4.0,
+    "max_attempts": 3
+  },
+  "approach_block": {
+    "target_ids": [],
+    "stop_distance_m": 0.35,
+    "camera_pitch_deg": 0.0,
+    "lock_frames": 3,
+    "aligned_frames": 3,
+    "align_enter_deg": 3.0,
+    "align_exit_deg": 6.0,
+    "search_speed": 100,
+    "forward_speed": 180,
+    "min_forward_speed": 60,
+    "turn_speed": 100,
+    "forward_gain": 400.0,
+    "turn_gain": 4.0,
+    "max_frame_age_s": 0.3,
+    "lost_timeout_s": 2.0,
+    "search_timeout_s": 15.0
+  },
+  "follow_block": {
+    "distance_m": 0.50,
+    "deadband_m": 0.04,
+    "resume_margin_m": 0.02,
+    "min_distance_m": 0.20,
+    "forward_speed": 200,
+    "reverse_speed": 120,
+    "min_speed": 40,
+    "distance_gain": 800.0,
+    "turn_speed": 100,
+    "turn_gain": 4.0,
+    "turn_deadband_deg": 2.0,
+    "align_enter_deg": 5.0,
+    "align_exit_deg": 20.0
+  },
+  "push_block": {
+    "enabled": false,
+    "close_speed": 70,
+    "push_speed": 100,
+    "turn_speed": 25,
+    "turn_gain": 2.0,
+    "steer_deadband_deg": 1.0,
+    "contact_distance_m": 0.135,
+    "contact_tolerance_m": 0.025,
+    "block_size_m": 0.15,
+    "contact_release_margin_m": 0.015,
+    "contact_frames": 3,
+    "max_lateral_m": 0.05,
+    "max_angle_deg": 15.0,
+    "timeout_s": 25.0,
+    "retreat_speed": 120,
+    "retreat_s": 0.9,
+    "retreat_timeout_s": 3.0,
+    "clear_s": 0.2
+  },
+  "runtime": {
+    "period_s": 0.02,
+    "max_sensor_age_s": 0.5,
+    "max_run_s": 60.0,
+    "telemetry_s": 1.0
+  }
+}

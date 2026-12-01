@@ -1,0 +1,8 @@
+{
+  "front_edge_threshold": 900,
+  "front_arm_threshold": 1000,
+  "backoff_speed": 180,
+  "backoff_s": 0.3,
+  "turn_speed": 360,
+  "turn_s": 0.8
+}

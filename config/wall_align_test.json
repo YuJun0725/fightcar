@@ -1,0 +1,24 @@
+{
+  "detector": {
+    "work_width": 640,
+    "roi": [0.05, 0.35, 0.95, 0.94],
+    "dark_max": 110,
+    "contrast_min": 18,
+    "min_support": 0.55,
+    "min_span_fraction": 0.35,
+    "max_angle_deg": 35
+  },
+  "control": {
+    "target_angle_deg": 0.0,
+    "tolerance_deg": 2.0,
+    "stable_band_deg": 1.0,
+    "confirm_frames": 3,
+    "turn_speed": 350,
+    "turn_sign": -1,
+    "turn_s": 0.12,
+    "settle_s": 0.30,
+    "lost_line_timeout_s": 2.0,
+    "timeout_s": 30.0
+  },
+  "drive": {"left_id": 1, "right_id": 2, "reverse": true, "refresh_s": 0.1}
+}

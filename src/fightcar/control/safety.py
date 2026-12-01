@@ -3,6 +3,9 @@
 import math
 
 
+MAX_WHEEL_SPEED = 1023
+
+
 class SafetyError(ValueError):
     """输入失效时由运行循环统一停车并结束本次任务。"""
 

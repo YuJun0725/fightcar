@@ -1,0 +1,23 @@
+{
+  "target_id": 0,
+  "protected_ids": [1, 2],
+  "bumper_width_m": 0.30,
+  "camera_front_m": 0.50,
+  "camera_rear_m": 0.15,
+  "camera_pitch_deg": 0.0,
+  "block_edge_m": 0.15,
+  "clearance_m": 0.05,
+  "contact_overlap_m": 0.03,
+  "inspect_distance_m": 0.90,
+  "standoff_m": 0.06,
+  "push_probe_m": 0.10,
+  "forward_speed": 300,
+  "turn_speed": 300,
+  "move_step_s": 0.10,
+  "turn_step_s": 0.08,
+  "test_push_s": 1.0,
+  "settle_s": 0.18,
+  "aim_tolerance_deg": 3.0,
+  "max_run_s": 60.0,
+  "geometry_note": "车头宽30cm、镜头到前沿50cm由用户提供；相机俯角0度、后沿余量15cm为待核对示例。只试验局部短推，不保证真实接触动力学或视野外障碍。"
+}

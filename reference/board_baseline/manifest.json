@@ -1,0 +1,86 @@
+{
+  "snapshot": "20261201_162149",
+  "purpose": "Reference only: field variants differing from local source; not a deployment target",
+  "files": [
+    {
+      "path": "main/keyboard_car.py",
+      "sha256": "85f56e3cafcb7a901713ced27e1f216fa0df2aa40270887f32595ec048559c90"
+    },
+    {
+      "path": "main/test_io.py",
+      "sha256": "07eac487fd5abc1b64f707a5461e8d7dc7891ff8b18a4994400b6a1908d1e5cb"
+    },
+    {
+      "path": "main/board/motor_control.py",
+      "sha256": "bf455e5561d6eafe43e2e9c7df1f94972a160060c69aceb4ee17ac1a9d9bbb1c"
+    },
+    {
+      "path": "main/config/align_test.json",
+      "sha256": "6dd1b35bcfee3ea025137efeb51763ff60c767ee38a8730fb3f52113452316a2"
+    },
+    {
+      "path": "main/config/approach_test.json",
+      "sha256": "49113338dbda1fd768bec9ccb15af87cc8c1e3d6ea165d1e2ddd9d8246e3986b"
+    },
+    {
+      "path": "main/config/edge_stop.json",
+      "sha256": "4b9685175f9234240ca8d2759dbec032ff2b0d63a92d01a62bf8bd530a2970fd"
+    },
+    {
+      "path": "main/config/push_test.json",
+      "sha256": "48202dc589a0a93bf94a873a342ef98d04b152918a2656c790524cc0d03fd814"
+    },
+    {
+      "path": "main/config/vision.json",
+      "sha256": "8a618e4f89cd4763439fbc2643d0b21cffc0b3073e13c298dd89a581049836b6"
+    },
+    {
+      "path": "main/config/wall_align_test.json",
+      "sha256": "fdc13a29db44c330f6f95f590ef1f1a215e45aeda65b57893cfcf2eb28b9113a"
+    },
+    {
+      "path": "main/fightcar/align_test.py",
+      "sha256": "0b99a11adbc30bd3ea3ca0e469689669d2ba5b54139810b70e41a11b90b8d443"
+    },
+    {
+      "path": "main/fightcar/approach_test.py",
+      "sha256": "61e9054726496782b72a9ec6c9dfa6b45dcae7e9a55688ecb31ab99fba035570"
+    },
+    {
+      "path": "main/fightcar/edge_stop.py",
+      "sha256": "624cc62e6956168ddc62d1d8b3ae13a6edab75e55fdfe6f3abc49b715794cc37"
+    },
+    {
+      "path": "main/fightcar/patrol_search.py",
+      "sha256": "fabe397260633d2d502d5f51db9de63dd576a313bc82988b5c8087eb7ebcd0e9"
+    },
+    {
+      "path": "main/fightcar/push_cycles.py",
+      "sha256": "633eec6bdfa850cb5962e933c151b54ed2e4c3737d48610b4842863c147b0a23"
+    },
+    {
+      "path": "main/fightcar/push_test.py",
+      "sha256": "e10f953192f98fd1a773794721ca13f0dab3f38616cb3278485639dc464a7e3d"
+    },
+    {
+      "path": "main/fightcar/control/drive.py",
+      "sha256": "65097ab126c3847cb774bfd2493af83d095ee8b03fff6adb76daa757b93fbf67"
+    },
+    {
+      "path": "main/fightcar/control/safety.py",
+      "sha256": "50b46bd57ec7ef8598837392903dc8feb66560af24b5c1733618ec3acf669db4"
+    },
+    {
+      "path": "main/fightcar/vision/web_preview.html",
+      "sha256": "164bc10d574cc8182fe0687df786959904c1c8d133afe2093b0153d7cf19b979"
+    },
+    {
+      "path": "main/fightcar/vision/web_preview.py",
+      "sha256": "48e9b19d726f5e75e7add8595d3db78e2baa880e9abe8b8911bd7a1fd9fcff91"
+    },
+    {
+      "path": "vendor/libuptech.so",
+      "sha256": "aafcd8e6a9d28b8790b3ce5acd9d2093352839298fddbc19ee177ffdbfe449ac"
+    }
+  ]
+}

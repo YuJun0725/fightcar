@@ -1,0 +1,35 @@
+{
+  "push_start_distance_m": 0.2,
+  "push_speed": 300,
+  "push_timeout_s": 5.0,
+  "handoff_timeout_s": 1.5,
+  "push_confirm_frames": 2,
+  "backoff_speed": 450,
+  "backoff_s": 1.5,
+  "front_photo": {
+    "left_io": 2,
+    "right_io": 1,
+    "active_level": 1
+  },
+  "front_confirm_ms": 50,
+  "target_select_frames": 3,
+  "cycle_turn_speed": 360,
+  "cycle_turn_s": 2.0,
+  "cycle_turn_direction": 1,
+  "cycle_round_limit": 0,
+  "lost_forward_s": 0.0,
+  "edge_pause_s": 2.0,
+  "patrol_search_s": 8.0,
+  "patrol_speed": 450,
+  "patrol_forward_s": 1.0,
+  "patrol_backoff_s": 0.4,
+  "patrol_turn_s": 1.0,
+  "rear_platform": {
+    "left_io": 6,
+    "right_io": 4,
+    "on_level": 0
+  },
+  "front_recovery_timeout_s": 3.0,
+  "front_clear_s": 0.1,
+  "rear_confirm_ms": 50
+}
