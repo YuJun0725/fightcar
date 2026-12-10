@@ -1,0 +1,5 @@
+# Root defaults to this YAML directory; train/val are explicit lists.
+train: train.txt
+val: val.txt
+names:
+  0: car

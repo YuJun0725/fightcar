@@ -1,0 +1,57 @@
+{
+  "parts": [
+    {
+      "part": "part_1",
+      "count": 355,
+      "videos": [
+        "video_01_114230",
+        "video_08_115707",
+        "video_09_115754",
+        "video_11_115922",
+        "video_15_120312"
+      ],
+      "source_videos": [
+        "camera_20261210_114230_929291_ff44b9.avi",
+        "camera_20261210_115707_896338_c332ac.avi",
+        "camera_20261210_115754_909595_fda770.avi",
+        "camera_20261210_115922_705743_39eaf2.avi",
+        "camera_20261210_120312_848980_40054a.avi"
+      ]
+    },
+    {
+      "part": "part_2",
+      "count": 355,
+      "videos": [
+        "video_04_115317",
+        "video_07_115613",
+        "video_10_115835",
+        "video_12_120050",
+        "video_17_120442"
+      ],
+      "source_videos": [
+        "camera_20261210_115317_726415_9922e2.avi",
+        "camera_20261210_115613_349424_bc5c65.avi",
+        "camera_20261210_115835_700559_8878bb.avi",
+        "camera_20261210_120050_523158_021256.avi",
+        "camera_20261210_120442_182776_8008dc.avi"
+      ]
+    },
+    {
+      "part": "part_3",
+      "count": 356,
+      "videos": [
+        "video_03_115204",
+        "video_05_115423",
+        "video_13_120124",
+        "video_16_120357"
+      ],
+      "source_videos": [
+        "camera_20261210_115204_749387_9741f7.avi",
+        "camera_20261210_115423_887298_f7bd7b.avi",
+        "camera_20261210_120124_221301_86c1fc.avi",
+        "camera_20261210_120357_129175_79f533.avi"
+      ]
+    }
+  ],
+  "note": "Original distribution ownership only. No incomplete annotations are published."
+}

@@ -1,0 +1,15 @@
+{
+  "image_count": 2371,
+  "image_size": [
+    1166,
+    578
+  ],
+  "batches": [
+    "batch_20261208",
+    "batch_20261210"
+  ],
+  "first_batch_json_count": 832,
+  "second_batch_json_annotations_included": 0,
+  "videos_included": 0,
+  "active_annotation_directories_modified": false
+}

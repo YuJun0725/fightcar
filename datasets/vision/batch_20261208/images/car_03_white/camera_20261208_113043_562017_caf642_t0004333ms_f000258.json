@@ -1,0 +1,41 @@
+{
+  "version": "4.3.4",
+  "flags": {},
+  "checked": false,
+  "shapes": [
+    {
+      "review_status": "pending",
+      "label": "car",
+      "score": null,
+      "points": [
+        [
+          423.2203856749311,
+          24.39944903581265
+        ],
+        [
+          735.6170798898071,
+          24.39944903581265
+        ],
+        [
+          735.6170798898071,
+          165.44628099173553
+        ],
+        [
+          423.2203856749311,
+          165.44628099173553
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "difficult": false,
+      "shape_type": "rectangle",
+      "flags": {},
+      "attributes": {},
+      "kie_linking": []
+    }
+  ],
+  "imagePath": "camera_20261208_113043_562017_caf642_t0004333ms_f000258.png",
+  "imageData": null,
+  "imageHeight": 578,
+  "imageWidth": 1166
+}

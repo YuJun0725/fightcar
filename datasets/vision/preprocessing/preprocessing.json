@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "input_mode": {
+    "fourcc": "MJPG",
+    "width": 1280,
+    "height": 720,
+    "driver_fps": 60
+  },
+  "input_calibration": {
+    "image_size": [
+      1280,
+      720
+    ],
+    "camera_matrix": [
+      [
+        1091.0687988827426,
+        0.0,
+        621.0821450457018
+      ],
+      [
+        0.0,
+        1090.166763096568,
+        407.7157928505352
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "dist_coeffs": [
+      -4.050331128206887,
+      6.018622073037206,
+      -0.0038248094264416526,
+      0.0011549739069523287,
+      1.207865840227296,
+      -3.620667950547528,
+      4.209962268199619,
+      4.097098406821277
+    ]
+  },
+  "output_calibration": {
+    "image_size": [
+      1166,
+      578
+    ],
+    "camera_matrix": [
+      [
+        835.3464218379874,
+        0.0,
+        561.5222635457915
+      ],
+      [
+        0.0,
+        834.655803274683,
+        330.08009339063017
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "dist_coeffs": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "uncropped_output_calibration": {
+    "image_size": [
+      1280,
+      720
+    ],
+    "camera_matrix": [
+      [
+        835.3464218379874,
+        0.0,
+        616.5222635457915
+      ],
+      [
+        0.0,
+        834.655803274683,
+        408.08009339063017
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "dist_coeffs": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "method": "fixed_projection_and_crop",
+  "crop_applied": true,
+  "crop_roi_xywh": [
+    55,
+    78,
+    1166,
+    578
+  ],
+  "resize_applied": false,
+  "crop_selection": "maximum-area rectangle of geometrically valid remap pixels",
+  "validity_safety_margin_px": 1,
+  "source_profile_sha256": "3bdb2d787177f7b8ca61566183850d45c09cd61f8c7e8fbf83f82bf6e0fdc556",
+  "calibration_sha256": "5bdc2852c36a414bdd3e740ddbb5bf31ae0e0c95c62cea59d4d94830266cb95a",
+  "mapping_file": "rectification_maps.npz",
+  "mapping_sha256": "2f0be8d21918a626f3566c7b4564e85a21890ade3f0084153f3ba6efc20ae9e1",
+  "mapping_includes_crop": true,
+  "map1_dtype": "int16",
+  "map2_dtype": "uint16",
+  "map1_shape": [
+    578,
+    1166,
+    2
+  ],
+  "map2_shape": [
+    578,
+    1166
+  ],
+  "interpolation": "INTER_LINEAR",
+  "border": "BORDER_CONSTANT, 0",
+  "runtime_note": "Raw MJPG 1280x720 -> cv2.remap with these maps -> cropped output. Do not crop again.",
+  "opencv_version": "4.13.0"
+}
