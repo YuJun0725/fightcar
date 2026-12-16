@@ -24,6 +24,8 @@ def patrol_step(cfg, motion, read_front, latest, apply, *, clock=time.monotonic,
     sign=motion.get('forward_sign',1)
 
     def front_hit():
+        if read_front is None:
+            return False
         levels=sample_pair(read_front,clock,'巡逻前光电',1)
         return active in levels
 
@@ -50,7 +52,8 @@ def patrol_step(cfg, motion, read_front, latest, apply, *, clock=time.monotonic,
         stop_and_drain(apply,clock,sleep)
         sleep(SETTLE_S)
         speed=sign*cfg['patrol_speed']
-        log(f"未发现方块，巡逻前进{cfg['patrol_forward_s']:g}秒，控制值{cfg['patrol_speed']}；前光电持续检查")
+        edge_info = '；前光电持续检查' if read_front is not None else ''
+        log(f"未发现方块，巡逻前进{cfg['patrol_forward_s']:g}秒，控制值{cfg['patrol_speed']}{edge_info}")
         result=timed(WheelCommand(speed,speed),cfg['patrol_forward_s'],True,True)
         if result!='edge':
             return True,'发现目标，重新停稳锁定' if result=='target' else '巡逻短移完成，重新搜索'

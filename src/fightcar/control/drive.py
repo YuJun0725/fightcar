@@ -21,7 +21,7 @@ class DriveController:
         return tuple(("CDS_SetSpeed", args) for args in motor_commands(
             self.ids, (wheels.left, wheels.right), self.reverse))
 
-    def request(self, wheels):
+    def request(self, wheels, *, stop_before_reverse=True):
         validate_command(Command(wheels=wheels))
         commands = self.commands(wheels)
         self.target = wheels
@@ -31,7 +31,9 @@ class DriveController:
                 self.bus.request_stop(self.ids)
             return
         # 按真正发出的各路指令判断换向，涵盖只发了一路就改变方向的情况。
-        if any(self.bus.sent.get(self.bus.key(cmd), (0, 0))[1] * cmd[1][1] < 0 for cmd in commands):
+        if stop_before_reverse and any(
+            self.bus.sent.get(self.bus.key(cmd), (0, 0))[1] * cmd[1][1] < 0 for cmd in commands
+        ):
             self.bus.request_stop(self.ids)
         # 左右轮独立刷新，避免一侧频繁调速挤掉另一侧的持续输出。
         now = self.bus.clock()
@@ -71,8 +73,8 @@ def drive_output(up, config):
             up.CDS_SetMode(motor_id, 1)
             time.sleep(0.1)
 
-        def apply(wheels):
-            drive.request(wheels)
+        def apply(wheels, *, stop_before_reverse=True):
+            drive.request(wheels, stop_before_reverse=stop_before_reverse)
             bus.pump()
             return drive.ready
 

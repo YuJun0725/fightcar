@@ -1,0 +1,4 @@
+# ARM64 / Python 3.8 CPU inference. Existing cv2 and NumPy can be reused.
+numpy>=1.21.6,<2
+opencv-contrib-python-headless==4.10.0.84
+onnxruntime==1.19.2

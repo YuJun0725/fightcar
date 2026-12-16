@@ -10,6 +10,7 @@ import time
 import urllib.request
 
 from fightcar.platform_state import wait_state
+from fightcar.match_platform import PLATFORM_DROPPED
 
 
 def load_config(path):
@@ -29,23 +30,28 @@ def load_config(path):
 
 
 def run_flow(read_state,enter,push,log=print,*,start_on_platform=False):
-    if not start_on_platform:
-        log('按台下出发：摆正和登台期间不读取后光电')
-        if enter()!=0:return False,'摆正/登台未成功，未启动推块'
-    else:
-        log('操作者指定已在台上，跳过登台')
-    if read_state()!='on':
-        return False,'后光电未稳定检测到支撑面，未启动推块'
-    log('登台阶段结束，后光电检查通过，进入视觉搜块与推行')
-    result=push()
-    return result==0,'台上程序结束（退出码{}）'.format(result)
+    while True:
+        if not start_on_platform:
+            log('开始摆正登台')
+            if enter() != 0:
+                return False, '摆正/登台未成功，未启动推块'
+        else:
+            log('操作者指定已在台上，跳过登台')
+        if read_state() != 'on':
+            return False, '后光电未稳定检测到支撑面，未启动推块'
+        log('后光电检查通过，进入台上任务并启动触边与掉台保护')
+        result = push()
+        if result != PLATFORM_DROPPED:
+            return result == 0, '台上程序结束（退出码{}）'.format(result)
+        log('确认掉台，台上任务与底盘接口已交还，重新登台')
+        start_on_platform = False
 
 
-def run_process(command,cwd,timeout=None,stop_after_abort=None):
+def run_process(command,cwd,timeout=None,stop_after_abort=None,*,completed_codes=(0,)):
     process=subprocess.Popen(command,cwd=str(cwd))
     try:
         result=process.wait(timeout=timeout)
-        if result and stop_after_abort:stop_after_abort()
+        if result not in completed_codes and stop_after_abort:stop_after_abort()
         return result
     except BaseException:
         if process.poll() is None:
@@ -80,11 +86,14 @@ def main():
             ok,reason=run_flow(lambda:'on',lambda:0,lambda:0,start_on_platform=a.start_on_platform)
             print('仅流程模拟：'+reason);return 0 if ok else 1
         root=Path(__file__).resolve().parents[1]
+        config_dir = root / 'config'
+        if not config_dir.is_dir():
+            config_dir = root.parent / 'config'
         from fightcar import push_test
         from fightcar.edge_stop import gray_inputs,rear_photo_input
         from fightcar.photo_confirmation import read_batch
         from uptech import UpTech
-        push_config=root/'config/push_test.json'
+        push_config = config_dir / 'push_test.json'
         pc=push_test.load_config(push_config);rear=pc['rear_platform']
         # 每次读取状态都关闭接口后再交给下一进程，避免两个SDK同时占用总线。
         def read_state():
@@ -117,11 +126,15 @@ def main():
                                 '--push-config',str(push_config)],entry_dir,cfg['entry_timeout_s'],
                                lambda:stop_motors(entry_dir/'config/align_test.json'))
         def push():
-            command=[sys.executable,'-u','-m','fightcar.push_test','--hardware','--platform-guard','--vision-port',str(a.vision_port)]
+            command = [sys.executable, '-u', '-m', 'fightcar.push_test', '--hardware', '--match-protection',
+                       '--vision-port', str(a.vision_port), '--config', str(push_config),
+                       '--approach-config', str(config_dir / 'approach_test.json'),
+                       '--edge-config', str(config_dir / 'edge_stop.json')]
             if not a.single_push:command.append('--loop')
             if a.speed is not None:command+=['--speed',str(a.speed)]
             if a.push_speed is not None:command+=['--push-speed',str(a.push_speed)]
-            return run_process(command,root,stop_after_abort=lambda:stop_motors(root/'config/edge_stop.json'))
+            return run_process(command, root, stop_after_abort=lambda: stop_motors(config_dir / 'edge_stop.json'),
+                               completed_codes=(0, PLATFORM_DROPPED))
         for sig in (signal.SIGTERM,signal.SIGHUP):signal.signal(sig,lambda *args:(_ for _ in ()).throw(KeyboardInterrupt()))
         ok,reason=run_flow(read_state,enter,push,log=lambda s:print(s,flush=True),start_on_platform=a.start_on_platform)
         print(reason);return 0 if ok else 1

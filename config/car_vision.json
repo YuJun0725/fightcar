@@ -1,0 +1,12 @@
+{
+  "model": "models/car_20261210/best.onnx",
+  "preprocessing": "models/car_20261210/preprocessing.json",
+  "confidence": 0.25,
+  "cpu_threads": 4,
+  "camera": 0,
+  "camera_fps": 60,
+  "host": "0.0.0.0",
+  "port": 8085,
+  "preview_fps": 5,
+  "stale_s": 1.5
+}
