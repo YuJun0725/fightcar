@@ -7,10 +7,12 @@ from fightcar.models import WheelCommand
 
 
 class LockedTargetSelector:
-    def __init__(self, confirm_frames=3, clock=time.monotonic, log=print, *, exclude_ids=(), not_before=float('-inf')):
+    def __init__(self, confirm_frames=3, clock=time.monotonic, log=print, *, exclude_ids=(),
+                 not_before=float('-inf'), max_age_s=.30):
         if type(confirm_frames) is not int or not 1 <= confirm_frames <= 10:
             raise ValueError("target_select_frames 须为1～10")
         self.confirm_frames, self.clock, self.log = confirm_frames, clock, log
+        self.max_age_s = max_age_s
         self.locked_id = self.pending_id = None
         self.count = 0
         self.last_stamp = None
@@ -50,7 +52,7 @@ class LockedTargetSelector:
         stamp = record.get("timestamp_s")
         if (record.get("state") != "live" or record.get("pose_status") != "ready"
                 or not record.get("center_geometry") or type(stamp) not in (int,float)
-                or not math.isfinite(stamp) or stamp < self.not_before or not 0 <= self.clock()-stamp <= .30):
+                or not math.isfinite(stamp) or stamp < self.not_before or not 0 <= self.clock()-stamp <= self.max_age_s):
             self.count = 0
             self.pending_id = None
             return dict(record, state="waiting")

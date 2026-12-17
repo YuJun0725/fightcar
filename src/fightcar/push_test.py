@@ -1,7 +1,7 @@
 """实车专项：搜块、对准靠近、直推，前光电确认触边后直接短退。"""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import math
 from pathlib import Path
@@ -92,12 +92,17 @@ def backoff(cfg, direction, apply, *, clock, sleep, log):
 
 
 def run(cfg, approach_cfg, edge, latest, read_front, apply, *,
-        read_rear=None, on_push=None, clock=time.monotonic, sleep=time.sleep, log=print):
+        vision_push_s=None, read_rear=None, on_push=None, clock=time.monotonic, sleep=time.sleep, log=print):
     """一次试推。比赛模式由外层保护接管触边，read_front 可为 None。"""
+    vision_only = vision_push_s is not None
+    if vision_only:
+        if not .05 <= vision_push_s <= cfg["push_timeout_s"]:
+            raise ValueError("纯视觉直推时间超出范围")
+        read_front = read_rear = None
     front_hit = None
     direction = approach_cfg.get("forward_sign", 1)
     photo = cfg["front_photo"]
-    confirmation = EdgeConfirmation((photo["left_io"], photo["right_io"]), photo["active_level"],
+    confirmation = None if vision_only else EdgeConfirmation((photo["left_io"], photo["right_io"]), photo["active_level"],
                                     cfg.get("front_confirm_ms", 20), log)
 
     def front_edge():
@@ -133,7 +138,7 @@ def run(cfg, approach_cfg, edge, latest, read_front, apply, *,
             if reason:
                 return finish_at_edge("起步前" + reason, False)
         motion_cfg = dict(approach_cfg, stop_distance_m=cfg["push_start_distance_m"], require_align_at_stop=True,
-                          lost_forward_s=cfg["lost_forward_s"], patrol_search_s=cfg["patrol_search_s"])
+                          lost_forward_s=0. if vision_only else cfg["lost_forward_s"], patrol_search_s=cfg["patrol_search_s"])
         motion_cfg["timeout_s"] = max(motion_cfg["timeout_s"], cfg["patrol_search_s"] + 1.)
         edge_info = (f"；前IO{photo['left_io']}/IO{photo['right_io']}任一路确认触边停车短退"
                      if read_front is not None else "")
@@ -157,7 +162,7 @@ def run(cfg, approach_cfg, edge, latest, read_front, apply, *,
             view = latest()
             now = clock()
             valid = (view is not None and after <= view.timestamp <= now
-                     and now - view.timestamp <= approach.MAX_FRAME_AGE_S
+                     and now - view.timestamp <= motion_cfg.get("bridge_frame_age_s", approach.MAX_FRAME_AGE_S)
                      and view.distance_m is not None
                      and view.distance_m <= cfg["push_start_distance_m"] + .02
                      and abs(view.angle_deg) <= motion_cfg["align_deg"])
@@ -178,9 +183,14 @@ def run(cfg, approach_cfg, edge, latest, read_front, apply, *,
         speed = direction * cfg["push_speed"]
         wheels = WheelCommand(speed, speed)
         requested, ready = clock(), None
-        edge_info = "；前光电触边停车" if read_front is not None else ""
-        log(f"开始直推：控制值{cfg['push_speed']}，上限{cfg['push_timeout_s']:g}秒{edge_info}")
-        while ready is None or clock() - ready < cfg["push_timeout_s"]:
+        duration = vision_push_s if vision_only else cfg["push_timeout_s"]
+        edge_info = "，到时停车" if vision_only else ("，前光电触边停车" if read_front is not None else "")
+        log(f"开始直推，控制值{cfg['push_speed']}，上限{duration:g}秒{edge_info}")
+        while ready is None or clock() - ready < duration:
+            if vision_only:
+                view = latest()
+                if view is None or not 0 <= clock()-view.timestamp <= motion_cfg.get("bridge_frame_age_s", approach.MAX_FRAME_AGE_S):
+                    return False, "直推期间画面失效，停车"
             reason = front_edge()
             if reason:
                 return finish_at_edge(reason, ready is not None)
@@ -191,6 +201,8 @@ def run(cfg, approach_cfg, edge, latest, read_front, apply, *,
             if ready is None and clock() - requested >= STOP_TIMEOUT_S:
                 raise TimeoutError("推行指令未能发完")
             sleep(PERIOD_S)
+        if vision_only:
+            return True, f"纯视觉定时直推 {duration:g} 秒完成，未确认方块落台"
         return False, "推行超时，未检测到前光电触边，已停止"
     except SensorReadError as error:
         return False, str(error)
@@ -226,51 +238,89 @@ def main():
     parser.add_argument("--speed", type=int, help="靠近速度")
     parser.add_argument("--push-speed", type=int, help="直推速度，1～512")
     parser.add_argument("--push-distance-cm", type=float, help="切换推行的相机到方块中心距离，厘米")
-    parser.add_argument("--vision-port", type=int, default=8080)
+    parser.add_argument("--vision-port", type=int)
+    parser.add_argument("--vision-only", action="store_true", help="平地纯视觉试推，不打开ADC或IO，无触边保护")
+    parser.add_argument("--push-s", type=float, help="纯视觉直推秒数，默认0.5，不能超过push_timeout_s")
+    parser.add_argument("--yolo-bridge", action="store_true", help="已锁定方块丢码时用同帧YOLO续跟，需开启融合预览")
     parser.add_argument("--hardware", action="store_true", help="控制实车，默认仅用模拟输入")
     parser.add_argument("--platform-guard", action="store_true", help="组合入口：台上动作要求后IO4/6均在台内")
     parser.add_argument("--match-protection", action="store_true", help="比赛模式：并行监测触边和掉台")
-    parser.add_argument("--loop", action="store_true", help="每轮退回后转向，再选择下一块")
+    parser.add_argument("--loop", action="store_true", help="每轮完成后转向，再选择下一块")
     parser.add_argument("--rounds", type=int, help="循环轮数，0表示直到人工中断")
     parser.add_argument("--measure", action="store_true", help="只读前方光电，不启动电机")
     args = parser.parse_args()
+    if args.vision_only and (args.platform_guard or args.measure or args.match_protection):
+        parser.error("--vision-only 与传感器测量、台面保护和比赛保护互斥")
+    if args.push_s is not None and not args.vision_only:
+        parser.error("--push-s 仅用于 --vision-only")
     if args.rounds is not None and not args.loop:
         parser.error("--rounds 需要 --loop")
     if args.measure and not args.hardware:
         parser.error("--measure 需要 --hardware")
     if args.match_protection and (not args.hardware or args.platform_guard or args.measure):
         parser.error("--match-protection 需要 --hardware，且须单独于 --platform-guard、--measure 使用")
+    if args.vision_port is None:
+        args.vision_port = 8085 if args.yolo_bridge else 8080
     if not 1 <= args.vision_port <= 65535:
         parser.error("视觉端口须在1～65535")
     try:
         cfg = load_config(args.config, speed=args.push_speed, distance_cm=args.push_distance_cm)
+        duration = None
+        if args.vision_only:
+            duration = .5 if args.push_s is None else args.push_s
+            if not .05 <= duration <= cfg["push_timeout_s"]:
+                parser.error("--push-s 须至少0.05秒且不超过配置的 push_timeout_s")
+            print(f"纯视觉平地测试，无触边保护，定时直推 {duration:g} 秒后停车", flush=True)
         if args.rounds is not None:
             cfg["cycle_round_limit"] = args.rounds
             configure_cycles(cfg)
         motion = approach.load_config(args.approach_config, speed_override=args.speed)
+        if args.yolo_bridge:
+            options = json.loads(Path("config/block_bridge.json").read_text(encoding="utf-8-sig"))
+            if (not .05 <= options["max_frame_age_s"] <= .5 or not .01 <= options["hold_s"] <= 1.
+                    or options["target_tag_id"] != motion["target_tag_id"]):
+                raise ValueError("请核对融合配置的目标ID、帧龄和续跟时限")
+            motion.update(yolo_bridge=True, bridge_frame_age_s=options["max_frame_age_s"],
+                          bridge_hold_s=options["hold_s"])
+            if args.hardware and not args.measure:
+                from urllib.request import urlopen
+                with urlopen(f"http://127.0.0.1:{args.vision_port}/api/block-targets", timeout=2) as response:
+                    initial = json.load(response)
+                if (initial.get("state") != "live" or initial.get("bridge_id") != motion["target_tag_id"]
+                        or not 0 <= time.monotonic()-initial["timestamp_s"] <= .5):
+                    raise RuntimeError("请检查融合预览的目标ID和新鲜画面")
+                print("YOLO短时续跟已启用，推行前仍需真实Tag复核", flush=True)
         edge = load_edge_config(args.edge_config, backward=args.match_protection)
         front = cfg["front_photo"]
-        if not args.match_protection:
+        if not args.vision_only and not args.match_protection:
             print("前触边恢复：后方两路确认台内才分段后退，停车后检查前方")
         if not args.hardware:
             print("模拟输入，不连接硬件")
             def demo_run(*a, **kw):
-                return run(*a,read_rear=lambda:(cfg["rear_platform"]["on_level"],)*2,**kw)
-            completed, reason = simulate_cycles(cfg, motion, edge, demo_run) if args.loop else simulate(cfg, motion, edge)
+                if args.vision_only:
+                    return run(*a, vision_push_s=duration, **kw)
+                return run(*a, read_rear=lambda: (cfg["rear_platform"]["on_level"],)*2, **kw)
+            if args.vision_only or args.loop:
+                demo = cfg if args.loop else dict(cfg, cycle_round_limit=1)
+                completed, reason = simulate_cycles(demo, motion, edge, demo_run, vision_only=args.vision_only)
+            else:
+                completed, reason = simulate(cfg, motion, edge)
         else:
             from uptech import UpTech
             for sig in (signal.SIGTERM, signal.SIGHUP):
                 signal.signal(sig, interrupt)
             up = UpTech()
-            with gray_inputs(up, edge):
-                read_front = lambda: read_batch(up, (front["left_io"], front["right_io"]))
-                rear = cfg["rear_platform"]
-                read_rear = lambda: read_batch(up, (rear["left_io"], rear["right_io"]))
-                if not args.match_protection:
-                    rear_photo_input(up, front)
-                    rear_photo_input(up, rear)
+            with (nullcontext() if args.vision_only else gray_inputs(up, edge)):
+                read_front = read_rear = None
+                if not args.vision_only:
+                    read_front = lambda: read_batch(up, (front["left_io"], front["right_io"]))
+                    rear = cfg["rear_platform"]
+                    read_rear = lambda: read_batch(up, (rear["left_io"], rear["right_io"]))
+                    if not args.match_protection:
+                        rear_photo_input(up, front)
+                        rear_photo_input(up, rear)
                 def round_run(*a, **kw):
-                    return run(*a, read_rear=read_rear, **kw)
+                    return run(*a, vision_push_s=duration, read_rear=read_rear, **kw)
                 if args.measure:
                     while True:
                         f = sample_pair(read_front, time.monotonic, "前光电", 1)
@@ -284,10 +334,12 @@ def main():
                     with drive_output(up,edge) as raw_apply:
                         yield guard_on_platform(raw_apply,read_rear,rear['on_level'],confirm_ms=cfg['rear_confirm_ms']) if args.platform_guard else raw_apply
                 def reader_factory(after, excluded):
-                    selector = LockedTargetSelector(cfg["target_select_frames"], exclude_ids=excluded,
+                    age = motion.get("bridge_frame_age_s", approach.MAX_FRAME_AGE_S)
+                    selector = LockedTargetSelector(cfg["target_select_frames"], exclude_ids=excluded, max_age_s=age,
                                                     not_before=after, log=lambda line: print(line, flush=True))
-                    return StationaryReader(approach.TargetReader(args.vision_port, motion["target_tag_id"], selector=selector),
-                                            settle_s=approach.SETTLE_S, max_age_s=approach.MAX_FRAME_AGE_S,
+                    return StationaryReader(approach.TargetReader(args.vision_port, motion["target_tag_id"], selector=selector,
+                                                                   yolo_bridge=args.yolo_bridge),
+                                            settle_s=approach.SETTLE_S, max_age_s=age,
                                             enabled=motion.get("search_mode", "step") == "step")
                 if args.match_protection:
                     from fightcar.edge_detection_and_recovery import FRONT_CHANNELS

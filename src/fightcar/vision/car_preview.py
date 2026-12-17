@@ -13,16 +13,17 @@ from .preprocessing import FramePreprocessor
 
 PAGE = r'''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FightCar 小车识别</title><style>
+<title>FightCar 目标识别</title><style>
 body{font:18px sans-serif;max-width:1166px;margin:24px auto;padding:0 16px;color:#222}
 img{width:100%;background:#ddd}pre{white-space:pre-wrap;font:16px sans-serif}
-</style><h2>FightCar · 小车识别</h2><p>鲁班猫本机推理 · 仅预览，不控制电机</p>
+</style><h2>FightCar · 目标识别</h2><p>鲁班猫本机推理 · 仅预览，不控制电机</p>
 <img id="image" alt="等待相机"><pre id="status">等待识别结果……</pre>
 <script>let previous='';async function update(){try{
 const r=await fetch('/api/detections?t='+Date.now(),{cache:'no-store'}),s=await r.json();
 document.getElementById('status').textContent=s.ok?
 `采集 ${s.capture_fps.toFixed(1)} fps · 识别 ${s.detect_fps.toFixed(1)} fps · 推理 ${s.inference_ms.toFixed(0)} ms · 数据年龄 ${(s.age_s*1000).toFixed(0)} ms\n`+
-(s.targets.map(t=>`car 评分 ${t.confidence.toFixed(2)} · 中心像素 ${t.center_px.map(Math.round).join(', ')}`).join('\n')||'当前未检测到目标车'):
+(s.block_frame?'Tag ID '+(s.block_frame.tags.map(t=>t.id).join(', ')||'无')+' · 绑定 '+s.block_frame.binding+'\n':'')+
+((s.detections||s.targets).map(t=>`${t.class_name} 评分 ${t.confidence.toFixed(2)} · 中心像素 ${t.center_px.map(Math.round).join(', ')}`).join('\n')||'当前未检测到目标'):
 (s.error||'等待新鲜画面');
 if(s.ok){const f=await fetch('/frame.jpg?t='+Date.now(),{cache:'no-store'});if(!f.ok)throw Error('等待相机');
 const next=URL.createObjectURL(await f.blob());document.getElementById('image').src=next;
@@ -103,6 +104,9 @@ class Preview:
                 elif path == '/api/detections':
                     body = json.dumps(state, ensure_ascii=False).encode('utf-8')
                     code, content_type = 200, 'application/json; charset=utf-8'
+                elif path == '/api/block-targets' and state.get('block_frame'):
+                    body = json.dumps(state['block_frame'], allow_nan=False).encode('utf-8')
+                    code, content_type = 200, 'application/json; charset=utf-8'
                 elif path == '/frame.jpg' and state['ok']:
                     body, code, content_type = jpeg, 200, 'image/jpeg'
                 else:
@@ -133,7 +137,12 @@ class Preview:
             age = time.monotonic()-self.result['timestamp_s']
             if error or age > self.config['stale_s']:
                 return {'ok': False, 'error': error or '画面过期', 'age_s': age, 'targets': []}, None
-            return dict(self.result, ok=True, age_s=age), self.jpeg
+            state = dict(self.result, ok=True, age_s=age)
+            block = state.get('block_frame')
+            if block and 'bridge' in block and time.monotonic() >= block['bridge']['until']:
+                state['block_frame'] = dict(block, binding='expired')
+                del state['block_frame']['bridge']
+            return state, self.jpeg
 
 
 def main():
@@ -145,6 +154,7 @@ def main():
     parser.add_argument('--port', type=int)
     parser.add_argument('--image', type=Path, help='离线图片检查，不打开相机或网页')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--block-fusion', action='store_true', help='同帧识别 AprilTag，供推块短时续跟')
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding='utf-8-sig'))
     for name in ('camera', 'port'):
@@ -152,19 +162,30 @@ def main():
             config[name] = getattr(args, name)
     cv2.setNumThreads(1)
     preprocess = FramePreprocessor(config['preprocessing'])
-    detector = CarDetector(config['model'], config['confidence'], config['cpu_threads'])
+    detector = CarDetector(config['model'], config['confidence'], config['cpu_threads'],
+                           include_blocks=config.get('include_blocks', False))
+    bridge = None
+    if args.block_fusion:
+        from .block_bridge import BlockBridge
+        if not detector.include_blocks or 'block' not in detector.names.values():
+            raise ValueError('融合模式需要启用双类模型和 include_blocks')
+        options = json.loads(Path('config/block_bridge.json').read_text(encoding='utf-8-sig'))
+        bridge = BlockBridge(options, preprocess.config['output_calibration'], Path('config/vision.json'))
     if args.image:
         image = cv2.imdecode(np.fromfile(str(args.image), dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise ValueError('无法读取输入图片')
         frame = preprocess(image)
         targets, elapsed = detector.detect(frame)
+        block = bridge.detect(frame, targets, time.monotonic()) if bridge else None
         if args.output:
             ok, encoded = cv2.imencode(args.output.suffix, annotate(frame, targets))
             if not ok:
                 raise OSError('无法编码输出图片')
             encoded.tofile(str(args.output))
-        print(json.dumps({'targets': targets, 'inference_ms': elapsed, 'image_size': [frame.shape[1], frame.shape[0]]}), flush=True)
+        print(json.dumps({'targets': [t for t in targets if t['class_name'] == 'car'],
+                          'detections': targets, 'inference_ms': elapsed, 'block_frame': block,
+                          'image_size': [frame.shape[1], frame.shape[0]]}), flush=True)
         return
     stopping = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -184,6 +205,7 @@ def main():
             sequence, timestamp, image, capture_fps = captured
             frame = preprocess(image)
             targets, elapsed = detector.detect(frame)
+            block = bridge.detect(frame, targets, timestamp) if bridge else None
             ok, jpeg = cv2.imencode('.jpg', annotate(frame, targets), [cv2.IMWRITE_JPEG_QUALITY, 80])
             if not ok:
                 raise RuntimeError('预览图像编码失败')
@@ -193,12 +215,15 @@ def main():
                 if camera.error or stopping.is_set():
                     break
                 preview.result = {'sequence': sequence, 'timestamp_s': timestamp, 'capture_fps': capture_fps,
-                                  'detect_fps': fps, 'inference_ms': elapsed, 'targets': targets,
+                                  'detect_fps': fps, 'inference_ms': elapsed,
+                                  'targets': [t for t in targets if t['class_name'] == 'car'],
+                                  'detections': targets,
+                                  'block_frame': block,
                                   'image_size': [frame.shape[1], frame.shape[0]]}
                 preview.jpeg = jpeg.tobytes()
             processed += 1
             if processed % 30 == 0:
-                print('detect {:.1f} fps; inference {:.0f} ms; {} car(s)'.format(fps, elapsed, len(targets)), flush=True)
+                print('detect {:.1f} fps; inference {:.0f} ms; {} target(s)'.format(fps, elapsed, len(targets)), flush=True)
     finally:
         stopping.set()
         camera.thread.join(timeout=3)

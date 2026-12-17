@@ -62,6 +62,29 @@ class DeploymentTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse((Path(temp) / "new").exists())
 
+    def test_vision_targets(self):
+        for target in ("car_approach", "push_bridge", "car_vision", "push_test"):
+            files = board_dev.source_files(target)
+            for name, path in files.items():
+                self.assertTrue(board_dev.allowed_snapshot_name(target, name))
+                self.assertFalse(name.startswith(("models/", "desktop/")))
+                board_dev.validate_source(name, path.read_bytes())
+        bridge = board_dev.source_files("push_bridge")
+        self.assertIn("fightcar/vision/block_bridge.py", bridge)
+        self.assertIn("fightcar/vision/block_tag_fusion.py", bridge)
+        self.assertIn("config/block_bridge.json", bridge)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "config").mkdir()
+            cfg = root / "config/block_bridge.json"
+            cfg.write_bytes(b'{"hold_s":0.4}')
+            result = self.result(self.remote(root, "deploy", {
+                name: path.read_bytes() for name, path in bridge.items()
+            }, "push_bridge"))
+            self.assertIn("config/block_bridge.json", result["preserved"])
+            self.assertEqual(cfg.read_bytes(), b'{"hold_s":0.4}')
+            self.assertTrue((root / "fightcar/vision/block_bridge.py").is_file())
+
     def test_default_target_still_motor(self):
         process = subprocess.run([sys.executable, str(ROOT / "tools/board_dev.py"),
                                   "deploy", "--dry-run"], text=True, encoding="utf-8",

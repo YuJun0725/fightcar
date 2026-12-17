@@ -44,6 +44,7 @@ class StepSearch:
     """分段搜块；动作从发完计时，停车观察期间仍持续执行主循环。"""
 
     def __init__(self, cfg):
+        self.max_age_s = cfg.get("bridge_frame_age_s", MAX_FRAME_AGE_S)
         self.turn_s = cfg.get("search_turn_s", .2)
         self.pause_s = cfg.get("search_pause_s", .4)
         self.reset()
@@ -70,7 +71,7 @@ class StepSearch:
         if (self.ready_at is not None and clock() - self.ready_at >= self.pause_s
                 and view is not None and not view.seen and view.distance_m is None
                 and self.ready_at + SETTLE_S <= view.timestamp <= clock()
-                and clock() - view.timestamp <= MAX_FRAME_AGE_S):
+                and clock() - view.timestamp <= self.max_age_s):
             self.reset()
         return "分段搜索·停车观察"
 
@@ -82,6 +83,8 @@ class View:
     distance_m: Optional[float] = None
     angle_deg: float = 0.0
     ambiguous: bool = False
+    bridge_tag_at: Optional[float] = None
+    bridge_until: Optional[float] = None
 
 
 def load_config(path, *, speed_override=None, target_tag_id=None, follow=False):
@@ -148,10 +151,26 @@ def parse_view(record, tag_id):
     return View(stamp, True, min(math.hypot(x, y, z), raw_distance), math.degrees(math.atan2(x, z)))
 
 
+def bridge_view(view, record, locked_id, tag_id):
+    """Use only a uniquely associated box for the locked instance. Never synthesize range."""
+    hint = record.get("bridge")
+    if (not hint or not locked_id or view is None or view.distance_m is not None
+            or record.get("binding") != "yolo_bridge" or not isinstance(hint, dict)
+            or hint.get("instance") != locked_id or hint.get("tag_id") != tag_id
+            or any(t["id"] == tag_id for t in record["tags"])):
+        return view
+    angle, stamp, until = hint["angle_deg"], hint["tag_at"], hint["until"]
+    if (not all(type(x) in (int, float) and math.isfinite(x) for x in (angle, stamp, until))
+            or not stamp < view.timestamp < until <= stamp + 1. or abs(angle) >= 90):
+        return view
+    return View(view.timestamp, True, angle_deg=angle, bridge_tag_at=stamp, bridge_until=until)
+
+
 class TargetReader:
     """后台读取板端回环接口，控制循环只读取最近一次观测。"""
 
-    def __init__(self, port, tag_id, *, selector=None):
+    def __init__(self, port, tag_id, *, selector=None, yolo_bridge=False):
+        self.yolo_bridge = yolo_bridge
         self.port, self.tag_id = port, tag_id
         self.selector = selector
         self.view = None
@@ -162,13 +181,15 @@ class TargetReader:
         while not self.stopping.is_set():
             client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=0.20)
             try:
-                client.request("GET", "/api/targets")
+                client.request("GET", "/api/block-targets" if self.yolo_bridge else "/api/targets")
                 response = client.getresponse()
                 if response.status == 200:
                     record = json.loads(response.read(65536))
-                    if self.selector is not None:
-                        record = self.selector.select(record, self.tag_id)
-                    self.view = parse_view(record, self.tag_id)
+                    selected = self.selector.select(record, self.tag_id) if self.selector is not None else record
+                    view = parse_view(selected, self.tag_id)
+                    if self.yolo_bridge and self.selector is not None:
+                        view = bridge_view(view, record, self.selector.locked_id, self.tag_id)
+                    self.view = view
                 else:
                     self.view = None
             except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError):
@@ -211,9 +232,16 @@ def movement(view, last_seen, cfg, *, approaching=False):
         # 按实车反馈修正相机偏角到两侧轮速的符号。
         phase = "右转对准" if turn > 0 else "左转对准"
         return phase, WheelCommand(-turn, turn)
+    return steer_forward(angle, cfg)
+
+
+def steer_forward(angle, cfg):
     speed = cfg["forward_speed"]
     error = max(0.0, abs(angle) - cfg["steer_deadband_deg"])
     trim = round(min(speed * MAX_STEER_FRACTION, cfg["steer_gain"] * error))
+    if cfg.get("yolo_bridge"):
+        # Keep the inner wheel at its measured starting speed without speeding up the outer one.
+        trim = min(trim, max(0, speed - 350))
     # 差速沿用原地对准的方向映射，靠近时两轮都保持前进。
     wheels = WheelCommand(speed - trim, speed) if angle > 0 else WheelCommand(speed, speed - trim)
     if cfg.get("forward_sign", 1) == -1:
@@ -279,8 +307,11 @@ def run_trial(cfg, edge, latest, read_gray, read_photo, apply, *,
     active_phase = None
     settling, accept_after = False, None
     last_seen, last_log = None, None
+    max_age_s = cfg.get("bridge_frame_age_s", MAX_FRAME_AGE_S)
     got_vision = False
     lost_forward_s = cfg.get("lost_forward_s", 0.0) if not follow else 0.0
+    if cfg.get("yolo_bridge"):
+        lost_forward_s = 0.0
     lost_forward_at = lost_forward_requested = None
     step_search = StepSearch(cfg) if not follow and cfg.get("search_mode", "step") == "step" else None
     last_follow_view = None
@@ -305,7 +336,7 @@ def run_trial(cfg, edge, latest, read_gray, read_photo, apply, *,
 
             view = latest()
             now = clock()
-            if view is not None and not 0 <= now - view.timestamp <= MAX_FRAME_AGE_S:
+            if view is not None and not 0 <= now - view.timestamp <= max_age_s:
                 view = None
             if follow:
                 # 同一目标短时漏检或缺测距时沿用最后位置，时间戳保持为原始测量时间。
@@ -319,6 +350,13 @@ def run_trial(cfg, edge, latest, read_gray, read_photo, apply, *,
             else:
                 got_vision |= view is not None
                 phase, wheels = movement(view, last_seen, cfg, approaching=active_phase == APPROACH_PHASE)
+                # Continue only an active approach, never search, arrival or a fresh lock.
+                if (cfg.get("yolo_bridge") and active_phase == APPROACH_PHASE and view is not None
+                        and view.distance_m is None and view.bridge_until is not None
+                        and last_seen is not None and view.bridge_tag_at == last_seen
+                        and now < min(view.bridge_until, last_seen + cfg.get("bridge_hold_s", 1.))
+                        and abs(view.angle_deg) <= cfg["steer_realign_deg"]):
+                    phase, wheels = steer_forward(view.angle_deg, cfg)
                 if last_seen is None and view is not None and view.distance_m is None:
                     search_elapsed += min(.2, max(0., now-search_clock))
                 search_clock = now
@@ -368,9 +406,14 @@ def run_trial(cfg, edge, latest, read_gray, read_photo, apply, *,
                             lost_forward_at = clock()
                         if lost_forward_at is None and clock() - lost_forward_requested >= STOP_TIMEOUT_S:
                             raise TimeoutError("失视补前进指令未能发完")
+            # Preserve the movement phase across Tag/YOLO changes to avoid a stop on handoff.
+            if phase == APPROACH_PHASE and view is not None and view.bridge_until is not None:
+                phase = "YOLO短时续跟"
             if phase != last_log:
                 detail = (f" · 距离 {view.distance_m * 100:.1f} cm · 偏角 {view.angle_deg:+.1f}°"
                           if view is not None and view.distance_m is not None else "")
+                if phase == "YOLO短时续跟":
+                    detail = f" · 框中心偏角 {view.angle_deg:+.1f}° · 剩余 {view.bridge_until-now:.2f}s"
                 log(phase + detail)
                 last_log = phase
             sleep(max(0, PERIOD_S - (clock() - cycle)))

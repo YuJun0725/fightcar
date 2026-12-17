@@ -31,5 +31,6 @@
   },
   "front_recovery_timeout_s": 3.0,
   "front_clear_s": 0.1,
-  "rear_confirm_ms": 50
+  "rear_confirm_ms": 50,
+  "patrol_frame_wait_s": 1.5
 }

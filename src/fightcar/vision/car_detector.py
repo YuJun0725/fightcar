@@ -9,7 +9,7 @@ import onnxruntime as ort
 
 
 class CarDetector:
-    def __init__(self, model, confidence=.25, threads=4):
+    def __init__(self, model, confidence=.25, threads=4, include_blocks=False):
         if not 0 < confidence <= 1 or not 1 <= threads <= 8:
             raise ValueError('Invalid confidence or CPU thread count')
         options = ort.SessionOptions()
@@ -23,8 +23,10 @@ class CarDetector:
         metadata = self.session.get_modelmeta().custom_metadata_map
         if metadata.get('end2end', '').lower() != 'true':
             raise ValueError('Expected YOLO26 end-to-end model output, not a raw detection head')
-        if ast.literal_eval(metadata.get('names', '{}')) != {0: 'car'}:
-            raise ValueError('Expected the trained single-class car model')
+        self.names = ast.literal_eval(metadata.get('names', '{}'))
+        if self.names not in ({0: 'car'}, {0: 'car', 1: 'block'}):
+            raise ValueError('Expected car or car/block class mapping')
+        self.include_blocks = include_blocks
         self.confidence = confidence
 
     def detect(self, frame):
@@ -45,7 +47,10 @@ class CarDetector:
             raise ValueError('Non-finite model output')
         targets = []
         for x1, y1, x2, y2, score, class_id in predictions[0]:
-            if score < self.confidence or int(class_id) != 0:
+            class_id = int(class_id)
+            if score < self.confidence or class_id not in self.names:
+                continue
+            if class_id != 0 and not self.include_blocks:
                 continue
             box = np.array([(x1-left)/ratio, (y1-top)/ratio,
                             (x2-left)/ratio, (y2-top)/ratio])
@@ -53,7 +58,7 @@ class CarDetector:
             box[[1, 3]] = np.clip(box[[1, 3]], 0, height)
             if box[2] <= box[0] or box[3] <= box[1]:
                 continue
-            targets.append({'class_id': 0, 'class_name': 'car', 'confidence': float(score),
+            targets.append({'class_id': class_id, 'class_name': self.names[class_id], 'confidence': float(score),
                             'bbox_xyxy': box.tolist(),
                             'center_px': [float((box[0]+box[2])/2), float((box[1]+box[3])/2)]})
         return targets, (time.monotonic()-started)*1000
@@ -62,8 +67,9 @@ class CarDetector:
 def annotate(frame, targets):
     image = frame.copy()
     for target in targets:
+        color = (0, 220, 50) if target['class_name'] == 'car' else (0, 170, 255)
         x1, y1, x2, y2 = (round(v) for v in target['bbox_xyxy'])
-        cv2.rectangle(image, (x1, y1), (x2, y2), (0, 220, 50), 2)
-        cv2.putText(image, 'car {:.2f}'.format(target['confidence']),
-                    (x1, max(20, y1-6)), cv2.FONT_HERSHEY_SIMPLEX, .65, (0, 220, 50), 2)
+        cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        cv2.putText(image, '{} {:.2f}'.format(target['class_name'], target['confidence']),
+                    (x1, max(20, y1-6)), cv2.FONT_HERSHEY_SIMPLEX, .65, color, 2)
     return image

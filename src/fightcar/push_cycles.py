@@ -29,7 +29,7 @@ def turn_for_next(cfg, read_front, apply, clock, sleep, log):
     speed = cfg["cycle_turn_speed"] * cfg["cycle_turn_direction"]
     wheels = WheelCommand(speed, -speed)
     requested, ready = clock(), None
-    log(f"换方向：转向控制值{speed}，持续{cfg['cycle_turn_s']:g}秒；期间暂停触边检查")
+    log(f"换方向：转向控制值{speed}，持续{cfg['cycle_turn_s']:g}秒")
     while ready is None or clock() - ready < cfg["cycle_turn_s"]:
         if apply(wheels) and ready is None:
             ready = clock()
@@ -38,7 +38,7 @@ def turn_for_next(cfg, read_front, apply, clock, sleep, log):
         sleep(PERIOD_S)
     stop_and_drain(apply, clock, sleep)
     sleep(SETTLE_S)
-    log("定时转向结束，下一轮搜块时恢复前光电检查")
+    log("定时转向结束，下一轮重新搜块")
 
 
 def run_with_research(cfg, motion, edge, read_front, apply, reader_factory, run_round, *,
@@ -86,9 +86,9 @@ def run_cycles(cfg, motion, edge, read_front, apply, reader_factory, run_round, 
             finished += 1
             if target_id:
                 excluded.add(target_id)
-            log(f"完成第{finished}轮触边处理（落台未确认） · {reason}")
+            log(f"完成第{finished}轮（落台未确认） · {reason}")
             if cfg["cycle_round_limit"] and finished >= cfg["cycle_round_limit"]:
-                return True, f"已完成{finished}轮触边处理"
+                return True, f"已完成{finished}轮"
             turn_for_next(cfg, read_front, apply, clock, sleep, log)
             # 下一轮不接受转动期间或上一轮缓存的画面。
             not_before = clock()
@@ -98,7 +98,7 @@ def run_cycles(cfg, motion, edge, read_front, apply, reader_factory, run_round, 
         stop_and_drain(apply, clock, sleep)
 
 
-def simulate_cycles(cfg, motion, edge, run_round):
+def simulate_cycles(cfg, motion, edge, run_round, *, vision_only=False):
     now, start = [0.], [0.]
     number = [0]
     class Reader:
@@ -120,5 +120,5 @@ def simulate_cycles(cfg, motion, edge, run_round):
         return level, level
     def sleep(dt): now[0] += dt
     demo = dict(cfg, cycle_round_limit=cfg["cycle_round_limit"] or 2)
-    return run_cycles(demo, motion, edge, read_front, lambda wheels: True, factory, run_round,
+    return run_cycles(demo, motion, edge, None if vision_only else read_front, lambda wheels: True, factory, run_round,
                       clock=lambda: now[0], sleep=sleep)

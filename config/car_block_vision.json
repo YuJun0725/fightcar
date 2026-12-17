@@ -1,0 +1,13 @@
+{
+  "model": "models/car_block_20261217/best.onnx",
+  "preprocessing": "models/car_block_20261217/preprocessing.json",
+  "confidence": 0.5,
+  "cpu_threads": 4,
+  "camera": 0,
+  "camera_fps": 60,
+  "host": "0.0.0.0",
+  "port": 8085,
+  "preview_fps": 5,
+  "stale_s": 1.5,
+  "include_blocks": true
+}

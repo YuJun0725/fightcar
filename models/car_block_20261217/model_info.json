@@ -1,0 +1,32 @@
+{
+  "date": "2026-12-17",
+  "checkpoint": "标注汇总/runs/car_block_merged_20261212/weights/best.pt",
+  "classes": {
+    "0": "car",
+    "1": "block"
+  },
+  "opset": 17,
+  "ir_version": 8,
+  "end2end": true,
+  "export_nms": false,
+  "input_shape": [
+    1,
+    3,
+    640,
+    640
+  ],
+  "output_shape": [
+    1,
+    1000,
+    6
+  ],
+  "confidence": 0.5,
+  "bbox_max_delta_vs_pt_nms_false_px": 0.45794677734375,
+  "local_verification": "passed",
+  "inference_note": "Export explicitly uses end2end nms=False; previous video predict used default nms=None, so head/boxes/scores can differ. Real board recheck required.",
+  "files": {
+    "best.onnx": "0067a7216a8934930b2118dd8d6e5c66aef12154c2dd4a9b82162f16149dee6c",
+    "preprocessing.json": "1c4640a1a74a140026b51e9ef03202c5f18c8f4cdfcca4b205345c0906d7d8a0",
+    "rectification_maps.npz": "2f0be8d21918a626f3566c7b4564e85a21890ade3f0084153f3ba6efc20ae9e1"
+  }
+}
