@@ -169,10 +169,11 @@ def bridge_view(view, record, locked_id, tag_id):
 class TargetReader:
     """后台读取板端回环接口，控制循环只读取最近一次观测。"""
 
-    def __init__(self, port, tag_id, *, selector=None, yolo_bridge=False):
+    def __init__(self, port, tag_id, *, selector=None, yolo_bridge=False, trace=None):
         self.yolo_bridge = yolo_bridge
         self.port, self.tag_id = port, tag_id
         self.selector = selector
+        self.trace = trace
         self.view = None
         self.stopping = threading.Event()
         self.worker = threading.Thread(target=self.poll, daemon=True)
@@ -185,6 +186,8 @@ class TargetReader:
                 response = client.getresponse()
                 if response.status == 200:
                     record = json.loads(response.read(65536))
+                    if self.trace is not None:
+                        self.trace.event("vision_frame", expected_tag_id=self.tag_id, frame=record)
                     selected = self.selector.select(record, self.tag_id) if self.selector is not None else record
                     view = parse_view(selected, self.tag_id)
                     if self.yolo_bridge and self.selector is not None:
@@ -192,8 +195,12 @@ class TargetReader:
                     self.view = view
                 else:
                     self.view = None
-            except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError):
+                    if self.trace is not None:
+                        self.trace.event("vision_error", http_status=response.status)
+            except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as error:
                 self.view = None
+                if self.trace is not None:
+                    self.trace.event("vision_error", error=repr(error))
             finally:
                 client.close()
             self.stopping.wait(0.05)
@@ -211,7 +218,7 @@ MAX_STEER_FRACTION = 0.35
 APPROACH_PHASE = "靠近方块"
 LOST_ADVANCE_PHASE = "目标中心暂失·补前进"
 
-def movement(view, last_seen, cfg, *, approaching=False):
+def movement(view, last_seen, cfg, *, approaching=False, stop_at_distance=True):
     if view is None:
         return "等待新鲜视觉帧", STOP
     if view.distance_m is None:
@@ -220,13 +227,14 @@ def movement(view, last_seen, cfg, *, approaching=False):
         speed = cfg["search_speed"]
         # 实车上原先的负左、正右指令使车顺时针转。
         return "逆时针搜索", WheelCommand(speed, -speed)
-    if (view.distance_m <= cfg["stop_distance_m"]
-            and (not cfg.get("require_align_at_stop", False) or abs(view.angle_deg) <= cfg["align_deg"])):
-        return "达到目标距离", STOP
     angle = view.angle_deg
     alignment_limit = cfg["steer_realign_deg"] if approaching else cfg.get("steer_acquire_deg", cfg["align_deg"])
-    if cfg.get("require_align_at_stop", False) and view.distance_m <= cfg["stop_distance_m"]:
-        alignment_limit = cfg["align_deg"]
+    if view.distance_m <= cfg["stop_distance_m"]:
+        require_alignment = cfg.get("require_align_at_stop", False)
+        if stop_at_distance and (not require_alignment or abs(angle) <= cfg["align_deg"]):
+            return "达到目标距离", STOP
+        if require_alignment:
+            alignment_limit = cfg["align_deg"]
     if abs(angle) > alignment_limit:
         turn = cfg["turn_speed"] if angle > 0 else -cfg["turn_speed"]
         # 按实车反馈修正相机偏角到两侧轮速的符号。
@@ -237,13 +245,21 @@ def movement(view, last_seen, cfg, *, approaching=False):
 
 def steer_forward(angle, cfg):
     speed = cfg["forward_speed"]
-    error = max(0.0, abs(angle) - cfg["steer_deadband_deg"])
-    trim = round(min(speed * MAX_STEER_FRACTION, cfg["steer_gain"] * error))
+    stepped = cfg.get("steer_in_steps", False)
+    magnitude = abs(angle)
+    if stepped:
+        steps = max(0, int(magnitude) - 2)
+        trim = min(8 * steps, int(speed * MAX_STEER_FRACTION), MAX_WHEEL_SPEED - speed)
+    else:
+        error = max(0.0, magnitude - cfg["steer_deadband_deg"])
+        trim = round(min(speed * MAX_STEER_FRACTION, cfg["steer_gain"] * error))
     if cfg.get("yolo_bridge"):
-        # Keep the inner wheel at its measured starting speed without speeding up the outer one.
+        # 续跟时限制内侧轮减速，保持实测起步控制值。
         trim = min(trim, max(0, speed - 350))
     # 差速沿用原地对准的方向映射，靠近时两轮都保持前进。
-    wheels = WheelCommand(speed - trim, speed) if angle > 0 else WheelCommand(speed, speed - trim)
+    inner = max(1, speed - trim)
+    outer = speed + trim if stepped else speed
+    wheels = WheelCommand(inner, outer) if angle > 0 else WheelCommand(outer, inner)
     if cfg.get("forward_sign", 1) == -1:
         # 只翻转平移分量，保留左右转向分量；不改搜索、原地对准或共享底盘。
         wheels = WheelCommand(-wheels.right, -wheels.left)

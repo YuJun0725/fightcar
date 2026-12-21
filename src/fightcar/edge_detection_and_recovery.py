@@ -25,8 +25,10 @@ BACKWARD_GRAY_LIMITS = (888, 986)
 EDGE_POLL_S = 0.01
 EMERGENCY_BRAKE_S = 0.15
 DOUBLE_EDGE_RECOVERY_S = 0.30
-SINGLE_EDGE_RECOVERY_S = 0.20
+SINGLE_EDGE_RECOVERY_S = 0.35
 RECOVERY_TURN_S = 0.35
+SEARCH_RECOVERY_TURN_S = 0.75
+SEARCH_RECOVERY_TURN_SPEED = 450
 MIN_SPEED = 450
 DEFAULT_CONFIG = Path("config/edge_stop.json")
 
@@ -39,6 +41,22 @@ class EdgeSample:
     gray: Tuple[int, int]   # ADC7、ADC8，或配置指定的前后灰度通道
     front: Tuple[int, int]  # 默认 IO2、IO1
     rear: Tuple[int, int]   # 默认 IO6、IO4
+
+
+def edge_side(sample):
+    """按前后光电与灰度判据，返回触边的一端或两端。"""
+    front_gray, rear_gray = sample.gray
+    front_hit = (EDGE_LEVEL in sample.front and front_gray <= FORWARD_GRAY_LIMITS[0]
+                 and rear_gray <= FORWARD_GRAY_LIMITS[1])
+    rear_hit = (EDGE_LEVEL in sample.rear and front_gray <= BACKWARD_GRAY_LIMITS[0]
+                and rear_gray <= BACKWARD_GRAY_LIMITS[1])
+    if front_hit and rear_hit:
+        return "both"
+    if front_hit:
+        return "front"
+    if rear_hit:
+        return "rear"
+    return None
 
 
 @dataclass(frozen=True)
@@ -67,7 +85,7 @@ class EdgeRecoveryController:
     apply 与 drive_output 的回调一致，返回两轮目标指令是否已发完。
     每轮传入新采样，采样失败时传 None。无传感器输入时也要继续调用以推进零速队列。
     stop 和 reset 可以在任意阶段调用，后续 update 会推进停车。
-    恢复结束后锁存零速，收到 reset 和新帧再由主循环决定下一步运动。
+    每轮恢复结束后等待零速和新采样，再决定继续退让或保持停车，直到上层复位。
     """
 
     def __init__(self, cfg, apply, *, clock=time.monotonic, log=print):
@@ -81,6 +99,7 @@ class EdgeRecoveryController:
         )
         self._phase = "monitoring"
         self._side = None
+        self.last_edge_at: Optional[float] = None
         self._reason = ""
         self._last_sample = float("-inf")
         self._next_sample_after = float("-inf")
@@ -88,6 +107,7 @@ class EdgeRecoveryController:
         self._hit_reason = ""
         self._brake_result = ""
         self._stopped_levels = ON_PLATFORM
+        self._search_turn_pending = False
 
     @property
     def status(self):
@@ -95,6 +115,7 @@ class EdgeRecoveryController:
 
     def stop(self):
         """取消动作并在本次调用提交零速，停车后保持锁存。"""
+        self._search_turn_pending = False
         if self._phase == "stopping":
             self._after_stop = "stopped"
             self._reason = "已请求停止"
@@ -105,6 +126,7 @@ class EdgeRecoveryController:
 
     def reset(self):
         """取消动作，等零速发完和复位后的新帧，然后重新监测。"""
+        self._search_turn_pending = False
         if self._phase == "stopping":
             self._after_stop = "waiting_for_sample"
             self._reason = ""
@@ -115,13 +137,13 @@ class EdgeRecoveryController:
             self._begin_stop("waiting_for_sample", "")
         return self.status
 
-    def update(self, sample):
+    def update(self, sample, *, searching=False):
         """每次输入最多推进一条底盘指令，命中触边时当轮即接管。"""
         if self._phase == "stopping":
             self._advance_stop()
         elif self._phase != "stopped":
             try:
-                self._update_sample(sample)
+                self._update_sample(sample, searching=searching)
             except SensorReadError as error:
                 self._begin_stop("stopped", str(error))
             except Exception:
@@ -131,7 +153,7 @@ class EdgeRecoveryController:
                 raise
         return self.status
 
-    def _update_sample(self, sample):
+    def _update_sample(self, sample, *, searching):
         now = self._clock()
         if sample is None:
             if self._phase == "waiting_for_sample":
@@ -157,33 +179,52 @@ class EdgeRecoveryController:
         if self._phase == "waiting_for_sample":
             self._phase = "monitoring"
         if self._phase == "monitoring":
-            self._check_edge(sample)
+            self._check_edge(sample, searching=searching)
+        elif self._phase == "rechecking":
+            self._check_edge(sample, searching=searching, recovering=True)
         elif self._phase == "checking":
             self._choose_recovery(sample)
         elif self._phase == "turn_pending":
             self._start_turn(sample)
+        elif self._phase == "search_turning":
+            self._check_edge(sample, searching=searching)
+            if self._phase == "search_turning":
+                self._advance_motion(sample)
         else:
             self._advance_motion(sample)
 
-    def _check_edge(self, sample):
-        front_gray, rear_gray = sample.gray
-        front_hit = (EDGE_LEVEL in sample.front and front_gray <= FORWARD_GRAY_LIMITS[0]
-                     and rear_gray <= FORWARD_GRAY_LIMITS[1])
-        rear_hit = (EDGE_LEVEL in sample.rear and front_gray <= BACKWARD_GRAY_LIMITS[0]
-                    and rear_gray <= BACKWARD_GRAY_LIMITS[1])
-        if not (front_hit or rear_hit):
+    def _check_edge(self, sample, *, searching, recovering=False):
+        side = edge_side(sample)
+        if recovering:
+            if sample.front == sample.rear == ON_PLATFORM:
+                if self._search_turn_pending:
+                    speed = SEARCH_RECOVERY_TURN_SPEED
+                    self._start_motion("search_turning", WheelCommand(-speed, speed),
+                                       SEARCH_RECOVERY_TURN_S, "搜块触边恢复后逆时针旋转", sample)
+                else:
+                    self._phase = "stopped"
+                return
+            # 两端都亮时先保持零速，等到有方向可以安全退让。
+            if sample.front != ON_PLATFORM and sample.rear != ON_PLATFORM:
+                return
+        if side is None:
             return
 
+        self._search_turn_pending = self._search_turn_pending or searching
+        self.last_edge_at = sample.timestamp
+        self._side = side
+        front_gray, rear_gray = sample.gray
         front_adc, rear_adc = self._adc_channels
         gray = f"ADC{front_adc}={front_gray} ADC{rear_adc}={rear_gray}"
-        if front_hit and rear_hit:
-            self._side = "both"
-            self._begin_stop("stopped", f"前后光电同时触边 · {gray} · 停车")
+        if side == "both":
+            self._begin_stop("rechecking", f"前后光电同时触边 · {gray} · 停车")
             return
 
-        self._side = "front" if front_hit else "rear"
+        front_hit = side == "front"
         levels = sample.front if front_hit else sample.rear
         self._hit_reason = f"{self._labels[0 if front_hit else 1]}={levels} 触边 · {gray}"
+        if recovering:
+            self._log(f"继续退让 · {self._hit_reason}")
         # 急停含离开触边端的 150 ms 制动和零速指令。零速发完后用下一帧选择恢复。
         self._start_motion("braking", self._retreat_wheels(), EMERGENCY_BRAKE_S,
                            f"急停{self._retreat_action()}", sample)
@@ -201,7 +242,7 @@ class EdgeRecoveryController:
         label = self._labels[0 if front_edge else 1]
         self._log(f"{self._hit_reason} · {self._brake_result} · 停车后{label}={self._stopped_levels}")
         if self._stopped_levels == ON_PLATFORM:
-            self._phase = "stopped"
+            self._phase = "rechecking"
             self._reason = f"{self._hit_reason} · 停车后触边解除"
             return
 
@@ -232,14 +273,14 @@ class EdgeRecoveryController:
 
         front_edge = self._side == "front"
         clear_levels = sample.rear if front_edge else sample.front
-        if clear_levels != ON_PLATFORM:
+        if self._phase != "search_turning" and clear_levels != ON_PLATFORM:
             label = self._labels[1 if front_edge else 0]
             blocked = f"{motion.action}中止：{label}={clear_levels}"
             if self._phase == "braking":
                 self._brake_result = blocked
                 self._begin_stop("checking", self._hit_reason)
             else:
-                self._begin_stop("stopped", f"{self._hit_reason} · {blocked}")
+                self._begin_stop("rechecking", f"{self._hit_reason} · {blocked}")
             return
 
         ready = self._apply(motion.wheels, stop_before_reverse=self._phase != "braking")
@@ -257,10 +298,13 @@ class EdgeRecoveryController:
             self._begin_stop("checking", self._hit_reason)
         elif self._phase == "turning":
             reason = f"{self._hit_reason} · 恢复{self._retreat_action()}和{self._motion.action}完成"
-            self._begin_stop("stopped", reason)
+            self._begin_stop("rechecking", reason)
+        elif self._phase == "search_turning":
+            self._search_turn_pending = False
+            self._begin_stop("rechecking", "搜块触边恢复后旋转完成")
         elif self._stopped_levels == (EDGE_LEVEL, EDGE_LEVEL):
             reason = f"{self._hit_reason} · 双侧触边，恢复{self._retreat_action()}完成"
-            self._begin_stop("stopped", reason)
+            self._begin_stop("rechecking", reason)
         else:
             self._begin_stop("turn_pending", self._hit_reason)
 
@@ -325,7 +369,7 @@ def drive_until_stop(read_photos, apply, cfg, *, read_gray, backward=False,
             cycle = clock()
             front, rear = read_photos()
             gray = sample_pair(read_gray, clock, "灰度 ADC", 65535)
-            status = controller.update(EdgeSample(cycle, gray, front, rear))
+            status = controller.update(EdgeSample(cycle, gray, front, rear), searching=True)
             if status.phase == "stopped":
                 return status.reason
             if not status.owns_drive:
@@ -380,11 +424,12 @@ def run_hardware(up, cfg, *, measure=False, backward=False):
 
 def simulate(cfg, *, backward=False):
     edge_at = time.monotonic() + cfg["arm_confirm_s"] + 0.4
+    clear_at = edge_at + EMERGENCY_BRAKE_S + 0.10
     threshold = cfg["arm_threshold"]
     gray_limits = BACKWARD_GRAY_LIMITS if backward else FORWARD_GRAY_LIMITS
 
     def read_photos():
-        if time.monotonic() < edge_at:
+        if not edge_at <= time.monotonic() < clear_at:
             return ON_PLATFORM, ON_PLATFORM
         return (ON_PLATFORM, (1, 0)) if backward else ((1, 0), ON_PLATFORM)
 

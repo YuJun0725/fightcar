@@ -18,12 +18,14 @@ SAMPLE_INTERVAL_S = 0.1
 BURST_FRAMES = 5
 REQUIRED_JUMPS = 2
 MAX_CENTER_GAP_FRAMES = 15
+EDGE_LOOKBACK_S = 0.75
 REAR_PHOTO_CHANNELS = (4, 6)
 SHOVEL_PHOTO_CHANNELS = (1, 2)
 
 
 class PlatformState:
-    def __init__(self):
+    def __init__(self, *, trace=None):
+        self.trace = trace
         self.on_platform = True
         self.clear_history()
 
@@ -39,10 +41,11 @@ class PlatformState:
         self.rear_changed_at = None
         self.shovel_changed_at = None
         self.gray_window_active = False
+        self.drop_candidate_active = False
         self.drop_reason = None
         self.means = None
 
-    def update(self, now, adc7, adc8, rear_photo=None, shovel_photo=None):
+    def update(self, now, adc7, adc8, rear_photo=None, shovel_photo=None, *, last_edge_at=None):
         """记录一帧，只有从台上切到台下时返回 True。"""
         self.frame_number += 1
         # if self.started_at is None:
@@ -57,21 +60,35 @@ class PlatformState:
 
         recent = [(front, rear) for stamp, front, rear in self.samples if stamp >= now - AVERAGE_S]
         self.means = tuple(sum(channel) / len(recent) for channel in zip(*recent))
-        if (self.on_platform and gray_window
-                # and rear_photo == (1, 1)
-                # and now - self.started_at >= AVERAGE_S
-                # and all(value < LOW_AVERAGE for value in self.means)
-                # and self.gray_pair_matches(cutoff, 10)  # 原必要条件 3。
-                ):
+        reason = None
+        if self.on_platform and gray_window:
             if first_gray_window and self.rear_changed_at is not None and self.rear_changed_at >= cutoff:
-                self.drop_reason = "灰度达标前，后光电发生跳变"
+                reason = "灰度达标前，后光电发生跳变"
             elif first_gray_window and self.shovel_changed_at is not None and self.shovel_changed_at >= cutoff:
-                self.drop_reason = "灰度达标前，铲部光电发生跳变"
+                reason = "灰度达标前，铲部光电发生跳变"
             elif self.gray_pair_matches(cutoff, MAX_CENTER_GAP_FRAMES):
-                self.drop_reason = "双路灰度达标窗口的中心相差不超过 15 帧"
-            if self.drop_reason is not None:
-                self.on_platform = False
-                return True
+                reason = "双路灰度达标窗口的中心相差不超过 15 帧"
+
+        # 在原判据首次成立时检查先前触边。判据持续成立时，后到的触边不能补判。
+        first_candidate = reason is not None and not self.drop_candidate_active
+        self.drop_candidate_active = reason is not None
+        edge_age = None if last_edge_at is None else now - last_edge_at
+        recent_edge = edge_age is not None and 0 < edge_age <= EDGE_LOOKBACK_S
+        detected = first_candidate and recent_edge
+        if self.trace is not None:
+            self.trace.event("drop_decision", sample_at_s=now, frame=self.frame_number,
+                             gray_window=gray_window, first_gray_window=first_gray_window,
+                             gray_jumps=tuple(self.recent_jumps), burst_adc7=self.burst7,
+                             burst_adc8=self.burst8, gray_means=self.means,
+                             rear_changed_at_s=self.rear_changed_at,
+                             front_changed_at_s=self.shovel_changed_at, candidate_reason=reason,
+                             first_candidate=first_candidate, last_edge_at_s=last_edge_at,
+                             edge_age_ms=None if edge_age is None else edge_age * 1000,
+                             recent_edge=recent_edge, detected=detected)
+        if detected:
+            self.drop_reason = f"{reason} · 此前 {EDGE_LOOKBACK_S * 1000:g} ms 内触边"
+            self.on_platform = False
+            return True
 
         # 光电变化只用于以后首次达标的灰度窗口，同一帧的变化不算先发生。
         if rear_photo is not None and self.previous_rear_photo not in (None, rear_photo):
@@ -88,9 +105,9 @@ class PlatformState:
             return False
 
         _, previous7, previous8 = self.samples[-1]
-        # |当前 - 上一帧| / 上一帧严格大于 50%。上一帧为 0 时，变为非零也记为跳变。
-        jump7 = abs(adc7 - previous7) * 2 > previous7
-        jump8 = abs(adc8 - previous8) * 2 > previous8
+        # 当前读数低于上一帧的一半才记为向下跳变。
+        jump7 = adc7 * 2 < previous7
+        jump8 = adc8 * 2 < previous8
         self.recent_jumps.append((now, jump7, jump8))
         start = self.recent_jumps[0][0]
         if len(self.recent_jumps) < BURST_FRAMES or start < cutoff:
@@ -145,13 +162,25 @@ def sensor_input(up):
 
 
 def monitor(up, recover):
+    from fightcar.edge_detection_and_recovery import EdgeSample, edge_side
+
     machine = PlatformState()
     print("开始监测 · 初始台上 · 确认掉台后将自动调用角位上台 · Ctrl+C 退出", flush=True)
     while True:
+        last_edge_at = None
+        touching_edge = False
         with sensor_input(up) as read:
             while True:
                 adc7, adc8, rear_photo, shovel_photo = read()
-                dropped = machine.update(time.monotonic(), adc7, adc8, rear_photo, shovel_photo)
+                now = time.monotonic()
+                dropped = machine.update(now, adc7, adc8, rear_photo, shovel_photo,
+                                         last_edge_at=last_edge_at)
+                # 光电元组原顺序为右、左。独立监测只记录触边起点。
+                edge_detected = edge_side(EdgeSample(now, (adc7, adc8), shovel_photo[::-1],
+                                                    rear_photo[::-1])) is not None
+                if edge_detected and not touching_edge:
+                    last_edge_at = now
+                touching_edge = edge_detected
                 front_mean, rear_mean = machine.means
                 state = "台上" if machine.on_platform else "台下"
                 print(f"{time.strftime('%H:%M:%S')}  ADC7={adc7} ADC8={adc8}"

@@ -15,6 +15,7 @@ from fightcar.edge_stop import (
     load as load_edge_config, rear_photo_input, sample_pair, stop_and_drain,
 )
 from fightcar.models import WheelCommand
+from fightcar.match_log import MatchLog, TracedUpTech, latest_match_log, trace_wheels
 from fightcar.platform_state import wait_state, guard_on_platform
 from fightcar.front_recovery import configure_recovery, recover_front_edge
 from fightcar.patrol_search import configure_patrol
@@ -25,7 +26,7 @@ from fightcar.push_cycles import configure_cycles, run_cycles, simulate_cycles, 
 
 
 
-def load_config(path, *, speed=None, distance_cm=None):
+def load_config(path, *, speed=None, distance_cm=None, match_protection=False):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     configure_recovery(cfg)
     configure_cycles(cfg)
@@ -33,18 +34,22 @@ def load_config(path, *, speed=None, distance_cm=None):
     cfg.setdefault("target_select_frames", 3)
     cfg.setdefault("lost_forward_s", 0.0)
     cfg.setdefault("edge_pause_s", 2.0)
+    cfg.setdefault("match_push_distance_m", .395)
+    cfg.setdefault("match_align_deg", 11.0)
     LockedTargetSelector(cfg["target_select_frames"])
     cfg.setdefault("front_confirm_ms", 50)
     EdgeConfirmation((2, 1), confirm_ms=cfg["front_confirm_ms"], log=lambda message: None)
     if speed is not None:
         cfg["push_speed"] = speed
     if distance_cm is not None:
-        cfg["push_start_distance_m"] = distance_cm / 100
+        key = "match_push_distance_m" if match_protection else "push_start_distance_m"
+        cfg[key] = distance_cm / 100
     for key, low, high in (("push_speed", 1, 512), ("backoff_speed", 1, 512),
                             ("push_confirm_frames", 1, 10)):
         if type(cfg[key]) is not int or not low <= cfg[key] <= high:
             raise ValueError(f"{key} 须为 {low}～{high} 的整数")
-    for key, low, high in (("push_start_distance_m", .10, 1.), ("push_timeout_s", .1, 60.),
+    for key, low, high in (("push_start_distance_m", .10, 1.), ("match_push_distance_m", .10, 1.),
+                            ("match_align_deg", 1., 20.), ("push_timeout_s", .1, 60.),
                             ("handoff_timeout_s", .3, 5.), ("backoff_s", 0., 2.), ("lost_forward_s", 0., 2.), ("edge_pause_s", 0., 10.)):
         value = cfg[key]
         if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
@@ -235,8 +240,8 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("config/push_test.json"))
     parser.add_argument("--approach-config", type=Path, default=Path("config/approach_test.json"))
     parser.add_argument("--edge-config", type=Path, default=Path("config/edge_stop.json"))
-    parser.add_argument("--speed", type=int, help="靠近速度")
-    parser.add_argument("--push-speed", type=int, help="直推速度，1～512")
+    parser.add_argument("--speed", type=int, help="靠近速度，比赛模式也用于直推")
+    parser.add_argument("--push-speed", type=int, help="独立试推使用的直推速度，1～512")
     parser.add_argument("--push-distance-cm", type=float, help="切换推行的相机到方块中心距离，厘米")
     parser.add_argument("--vision-port", type=int)
     parser.add_argument("--vision-only", action="store_true", help="平地纯视觉试推，不打开ADC或IO，无触边保护")
@@ -263,8 +268,35 @@ def main():
         args.vision_port = 8085 if args.yolo_bridge else 8080
     if not 1 <= args.vision_port <= 65535:
         parser.error("视觉端口须在1～65535")
+
+    trace = MatchLog.inherited()
+    if trace is not None or not args.match_protection:
+        return run_push(args, trace)
+    path = latest_match_log()
     try:
-        cfg = load_config(args.config, speed=args.push_speed, distance_cm=args.push_distance_cm)
+        with MatchLog.open(path, stage="platform") as trace:
+            print(f"比赛日志 · {path}", flush=True)
+            trace.event("run_start", options=vars(args))
+            result = None
+            try:
+                result = run_push(args, trace, log_output=True)
+                return result
+            finally:
+                trace.event("run_end", exit_code=result)
+    except (OSError, RuntimeError) as error:
+        print(f"比赛日志或台上任务启动失败 · {error}", flush=True)
+        return 1
+
+
+def run_push(args, trace, *, log_output=False):
+    def log(message):
+        if log_output:
+            trace.event("output", message=message)
+        print(message, flush=True)
+
+    try:
+        cfg = load_config(args.config, speed=args.push_speed, distance_cm=args.push_distance_cm,
+                          match_protection=args.match_protection)
         duration = None
         if args.vision_only:
             duration = .5 if args.push_s is None else args.push_s
@@ -289,7 +321,10 @@ def main():
                 if (initial.get("state") != "live" or initial.get("bridge_id") != motion["target_tag_id"]
                         or not 0 <= time.monotonic()-initial["timestamp_s"] <= .5):
                     raise RuntimeError("请检查融合预览的目标ID和新鲜画面")
-                print("YOLO短时续跟已启用，推行前仍需真实Tag复核", flush=True)
+                if args.match_protection:
+                    print("YOLO短时续跟已启用，切换直推状态需要有效Tag测距", flush=True)
+                else:
+                    print("YOLO短时续跟已启用，推行前仍需真实Tag复核", flush=True)
         edge = load_edge_config(args.edge_config, backward=args.match_protection)
         front = cfg["front_photo"]
         if not args.vision_only and not args.match_protection:
@@ -310,6 +345,8 @@ def main():
             for sig in (signal.SIGTERM, signal.SIGHUP):
                 signal.signal(sig, interrupt)
             up = UpTech()
+            if trace is not None:
+                up = TracedUpTech(up, trace)
             with (nullcontext() if args.vision_only else gray_inputs(up, edge)):
                 read_front = read_rear = None
                 if not args.vision_only:
@@ -336,39 +373,32 @@ def main():
                 def reader_factory(after, excluded):
                     age = motion.get("bridge_frame_age_s", approach.MAX_FRAME_AGE_S)
                     selector = LockedTargetSelector(cfg["target_select_frames"], exclude_ids=excluded, max_age_s=age,
-                                                    not_before=after, log=lambda line: print(line, flush=True))
+                                                    not_before=after, log=log)
                     return StationaryReader(approach.TargetReader(args.vision_port, motion["target_tag_id"], selector=selector,
-                                                                   yolo_bridge=args.yolo_bridge),
+                                                                   yolo_bridge=args.yolo_bridge, trace=trace),
                                             settle_s=approach.SETTLE_S, max_age_s=age,
                                             enabled=motion.get("search_mode", "step") == "step")
                 if args.match_protection:
                     from fightcar.edge_detection_and_recovery import FRONT_CHANNELS
                     from fightcar.match_platform import run_platform, PLATFORM_DROPPED
+                    from fightcar.match_push import PushTask
 
                     rear_photo_input(up, dict(zip(("left_io", "right_io"), FRONT_CHANNELS)))
                     rear_photo_input(up, edge["rear_photo"])
 
-                    def play_round(apply, sleep, *, excluded, on_push, on_target):
-                        def make_reader(after, ignored):
-                            reader = reader_factory(after, ignored)
-                            on_target(reader.selector)
-                            return reader
-
-                        def protected_round(*args, **kwargs):
-                            return run(*args, on_push=on_push, **kwargs)
-
-                        return run_with_research(cfg, motion, edge, None, apply, make_reader, protected_round,
-                                                 excluded=excluded, sleep=sleep, log=log)
-
-                    def log(message):
-                        print(message, flush=True)
-
                     limit = cfg['cycle_round_limit'] if args.loop else 1
-                    with drive_output(up, edge) as apply:
+                    clock = time.monotonic
+                    if trace is not None:
+                        trace.event("platform_config", push=cfg, motion=motion, edge=edge)
+                    with drive_output(up, edge) as apply, reader_factory(clock(), ()) as reader:
+                        if trace is not None:
+                            apply = trace_wheels(apply, trace)
+                        task = PushTask(cfg, motion, reader, apply, clock, log=log, trace=trace)
                         protection = dict(edge, speed=cfg["backoff_speed"])
-                        completed, reason = run_platform(up, protection, apply, play_round, limit=limit, log=log)
+                        completed, reason = run_platform(up, protection, apply, task, limit=limit,
+                                                         clock=clock, log=log, trace=trace)
                     if completed is None:
-                        print("停车结束 · " + reason, flush=True)
+                        log("停车结束 · " + reason)
                         return PLATFORM_DROPPED
                 elif args.loop:
                     with output() as apply:
@@ -379,13 +409,13 @@ def main():
                         completed, reason, _ = run_with_research(
                             cfg, motion, edge, read_front, apply, reader_factory, round_run,
                             log=lambda message: print(message, flush=True))
-        print("停车结束 · " + reason)
+        log("停车结束 · " + reason)
         return 0 if completed else 1
     except KeyboardInterrupt:
-        print("已退出")
+        log("已退出")
         return 130
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError) as error:
-        print("推块测试结束 · " + str(error))
+        log("推块测试结束 · " + str(error))
         return 1
 
 

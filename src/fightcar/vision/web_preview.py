@@ -35,12 +35,16 @@ class PreviewState:
         self.seq = 0
         self.stamp, self.frame, self.original = None, None, None
         self.target_stamp, self.targets = None, None
+        self.camera_seq, self.camera_frame = 0, None
         self.failure = None
 
-    def publish_targets(self, payload, stamp):
+    def publish_targets(self, payload, stamp, image=None):
         with self.lock:
             self.target_stamp = stamp
             self.targets = json_bytes(dict(payload, state="live", timestamp_s=stamp))
+            if image is not None:
+                self.camera_seq += 1
+                self.camera_frame = self.camera_seq, stamp, image.copy()
             self.failure = None
 
     def read_targets(self):
@@ -68,6 +72,14 @@ class PreviewState:
                                        "message": message})
             self.stamp, self.frame, self.original = None, None, None
             self.target_stamp, self.targets = None, None
+            self.camera_frame = None
+
+    def read_camera_frame(self):
+        with self.lock:
+            frame = self.camera_frame
+            if frame is not None and 0 <= self.clock() - frame[1] <= 0.35:
+                return frame
+            return None
 
     def raw(self):
         with self.lock:
@@ -109,6 +121,24 @@ def start_server(state, port):
                 self.reply(204 if body is None else 200, "application/json; charset=utf-8", body or b"")
             elif path.path == "/api/targets":
                 self.reply(200, "application/json; charset=utf-8", state.read_targets())
+            elif path.path == "/api/camera-frame":
+                try:
+                    after = int(parse_qs(path.query).get("after", ["0"])[0])
+                except ValueError:
+                    self.reply(400, "text/plain", b"Invalid frame sequence")
+                    return
+                frame = state.read_camera_frame()
+                if frame is None:
+                    self.reply(503, "text/plain", b"No fresh camera frame")
+                    return
+                seq, stamp, image = frame
+                if seq == after:
+                    self.reply(204, "application/octet-stream", b"")
+                    return
+                self.reply(200, "application/octet-stream", image.tobytes(), headers={
+                    "X-Frame-Sequence": str(seq), "X-Frame-Timestamp": str(stamp),
+                    "X-Frame-Width": str(image.shape[1]), "X-Frame-Height": str(image.shape[0]),
+                })
             elif path.path == "/raw.png" or download:
                 raw = state.raw()
                 if raw is None:
@@ -126,13 +156,15 @@ def start_server(state, port):
             else:
                 self.reply(404, "text/plain", b"Not found")
 
-        def reply(self, code, kind, data, filename=None):
+        def reply(self, code, kind, data, filename=None, headers=None):
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             if filename:
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             try:
                 if data:
@@ -278,7 +310,7 @@ def preview_capture(cv2, pipeline, config, preview_fps, state, stopping, rectifi
             next_detection = stamp + 0.9 / camera["fps"]
             result = pipeline.detect(frame, timestamp_s=stamp)
             targets = target_payload(result, config, pipeline.pose_status)
-            state.publish_targets(targets, stamp)
+            state.publish_targets(targets, stamp, frame)
             now = time.monotonic()
             detect_ms = (now - stamp) * 1000
             frame_times.append(stamp)

@@ -26,6 +26,23 @@ class LockedTargetSelector:
         with self.guard:
             self.search_on_unresolved = True
 
+    def require_fresh_frame(self, after):
+        """保留锁定实例，清掉触边前未完成的确认。"""
+        with self.guard:
+            self._require_fresh_frame(after)
+
+    def restart(self, after, excluded):
+        with self.guard:
+            self.locked_id = None
+            self.exclude_ids = set(excluded)
+            self._require_fresh_frame(after)
+
+    def _require_fresh_frame(self, after):
+        self.not_before = after
+        self.pending_id, self.count, self.last_stamp = None, 0, None
+        self.search_paused = False
+        self.search_after = after
+
     def suspend_search(self):
         with self.guard:
             if self.locked_id is not None:

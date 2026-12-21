@@ -1,14 +1,15 @@
-"""台上任务与传感器保护并行，控制循环独占底盘。"""
+"""实时运行比赛的位置状态机。保护和任务轮流获得底盘控制权。"""
 
-from concurrent.futures import Future
-from threading import Event, Lock, Thread
+from enum import Enum
 import time
 
-from board.drop_detection_and_recovery import PlatformState, SAMPLE_INTERVAL_S
+from board.drop_detection_and_recovery import EDGE_LOOKBACK_S, PlatformState, SAMPLE_INTERVAL_S
 from fightcar.edge_detection_and_recovery import (
-    EDGE_POLL_S, FRONT_CHANNELS, ON_PLATFORM, EdgeRecoveryController, EdgeSample,
+    BACKWARD_GRAY_LIMITS, EDGE_POLL_S, FORWARD_GRAY_LIMITS, FRONT_CHANNELS, ON_PLATFORM,
+    EdgeRecoveryController, EdgeSample, edge_side,
 )
-from fightcar.edge_stop import MAX_SAMPLE_S, STOP, SensorReadError, sample_pair, stop_and_drain
+from fightcar.edge_stop import MAX_SAMPLE_S, SensorReadError, sample_pair, stop_and_drain
+from fightcar.match_push import PushPhase
 from fightcar.models import WheelCommand
 from fightcar.photo_confirmation import read_batch
 
@@ -16,86 +17,49 @@ from fightcar.photo_confirmation import read_batch
 PLATFORM_DROPPED = 75
 
 
-class _RoundCancelled(Exception):
-    pass
+class Position(Enum):
+    ON_PLATFORM = "台上"
+    EDGE = "触边"
+    BELOW = "台下"
 
 
-class _PlatformTask:
-    """任务线程提交轮速并等控制循环返回，不持有任何硬件接口。"""
+class PlatformPosition:
+    def __init__(self, recovery, now, *, trace=None):
+        self.state = Position.ON_PLATFORM
+        self.recovery = recovery
+        self.drop = PlatformState(trace=trace)
+        self.next_drop_sample = now
 
-    def __init__(self, play, excluded):
-        self._lock = Lock()
-        self._cancelled = Event()
-        self._pending = None
-        self.result = Future()
-        self.pushed = False
-        self.target = None
-        self.thread = Thread(target=self._run, args=(play, frozenset(excluded)), daemon=True)
-        self.thread.start()
+    def update(self, sample, now, *, searching=False):
+        # 掉台检测独立计时，触边恢复期间也继续采样，并可打断恢复。
+        if now >= self.next_drop_sample:
+            self.next_drop_sample = now + SAMPLE_INTERVAL_S
+            if self.drop.update(now, *sample.gray, sample.rear, sample.front,
+                                last_edge_at=self.recovery.last_edge_at):
+                self.state = Position.BELOW
+                self.recovery.stop()
+                return self.recovery.status
 
-    def _run(self, play, excluded):
-        try:
-            self.result.set_result(play(self.apply, self.sleep, excluded=excluded,
-                                        on_push=self._mark_push, on_target=self._set_target))
-        except _RoundCancelled:
-            self.result.set_result(None)
-        except BaseException as error:
-            self.result.set_exception(error)
-
-    def _mark_push(self):
-        self.pushed = True
-
-    def _set_target(self, selector):
-        self.target = selector
-
-    def apply(self, wheels):
-        with self._lock:
-            if self._cancelled.is_set():
-                if wheels == STOP:
-                    # 控制循环负责实际停车，任务的清理不能覆盖保护指令。
-                    return True
-                raise _RoundCancelled
-            result = Future()
-            self._pending = wheels, result
-        return result.result()
-
-    def sleep(self, seconds):
-        if self._cancelled.wait(seconds):
-            raise _RoundCancelled
-
-    @property
-    def cancelled(self):
-        return self._cancelled.is_set()
-
-    def dispatch(self, apply):
-        with self._lock:
-            pending, self._pending = self._pending, None
-        if pending is not None:
-            wheels, result = pending
-            try:
-                result.set_result(apply(wheels))
-            except BaseException as error:
-                result.set_exception(error)
-                raise
-
-    def cancel(self):
-        with self._lock:
-            self._cancelled.set()
-            if self._pending is not None:
-                wheels, result = self._pending
-                self._pending = None
-                if wheels == STOP:
-                    result.set_result(True)
-                else:
-                    result.set_exception(_RoundCancelled())
+        status = self.recovery.update(sample, searching=searching)
+        if status.owns_drive:
+            self.state = Position.EDGE
+            if status.phase == "stopped" and sample.front == sample.rear == ON_PLATFORM:
+                self.recovery.reset()
+                self.state = Position.ON_PLATFORM
+        return status
 
 
-def run_platform(up, config, apply, play_round, *, limit=0, clock=time.monotonic,
-                 sleep=time.sleep, log=print):
-    """持续采样；返回 None 表示已经掉台，交给赛程入口重新登台。"""
+def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
+                 sleep=time.sleep, log=print, trace=None):
+    """持续采样。返回 None 表示已掉台，交给赛程入口执行上台任务。"""
     rear = config["rear_photo"]
     channels = FRONT_CHANNELS + (rear["left_io"], rear["right_io"])
     front_adc, rear_adc = config["front_adc"], config["rear_adc"]
+    if trace is not None:
+        trace.event("protection_config", adc_channels=(front_adc, rear_adc), io_channels=channels,
+                    front_gray_limits=FORWARD_GRAY_LIMITS, rear_gray_limits=BACKWARD_GRAY_LIMITS,
+                    edge_poll_ms=EDGE_POLL_S * 1000, drop_poll_ms=SAMPLE_INTERVAL_S * 1000,
+                    edge_lookback_ms=EDGE_LOOKBACK_S * 1000)
 
     def read_gray():
         values = up.ADC_Get_All_Channel()
@@ -107,13 +71,10 @@ def run_platform(up, config, apply, play_round, *, limit=0, clock=time.monotonic
             wheels = WheelCommand(-wheels.left, -wheels.right)
         return apply(wheels, **options)
 
-    drop = PlatformState()
-    edge = EdgeRecoveryController(config, apply_protection, clock=clock, log=log)
-    next_drop_sample = clock()
-    task = None
+    position = PlatformPosition(EdgeRecoveryController(config, apply_protection, clock=clock, log=log),
+                                clock(), trace=trace)
     interrupted_side = None
     finished, excluded = 0, set()
-    logged_stop = False
     try:
         while True:
             cycle = clock()
@@ -124,51 +85,44 @@ def run_platform(up, config, apply, play_round, *, limit=0, clock=time.monotonic
                 raise SensorReadError("赛场传感器采样超时，停车")
             sample = EdgeSample(cycle, gray, photos[:2], photos[2:])
 
-            # 掉台窗口保持原来的约 100 ms 采样节奏，触边则每轮检查。
-            if sampled_at >= next_drop_sample:
-                if drop.update(sampled_at, *gray, sample.rear, sample.front):
-                    edge.stop()
-                    return None, f"确认掉台 · {drop.drop_reason}"
-                next_drop_sample = sampled_at + SAMPLE_INTERVAL_S
+            previous = position.state
+            drop_checked = sampled_at >= position.next_drop_sample
+            status = position.update(sample, sampled_at, searching=task.phase is PushPhase.SEARCH)
+            if trace is not None:
+                trace.event("platform_sample", sample_started_at_s=cycle, sample_at_s=sampled_at,
+                            adc=dict(zip((front_adc, rear_adc), gray)), io=dict(zip(channels, photos)),
+                            position_before=previous.value, position=position.state.value,
+                            phase=task.phase.value, target_id=task.target_id,
+                            edge_match=edge_side(sample), edge_phase=status.phase,
+                            edge_side=status.side, edge_reason=status.reason,
+                            last_edge_at_s=position.recovery.last_edge_at,
+                            drop_checked=drop_checked, drop_reason=position.drop.drop_reason)
+            if position.state is Position.BELOW:
+                log(f"位置 · {position.state.value} · {position.drop.drop_reason}")
+                return None, f"确认掉台 · {position.drop.drop_reason}"
 
-            status = edge.update(sample)
-            if status.owns_drive:
-                if task is not None and not task.cancelled:
+            if position.state is Position.EDGE:
+                if previous is Position.ON_PLATFORM:
                     interrupted_side = status.side
-                    task.cancel()
-                    log(f"触边保护接管 · {status.reason}")
-                if status.phase == "stopped":
-                    if not logged_stop:
-                        log(f"触边保护停车 · {status.reason}")
-                        logged_stop = True
-                    if sample.front == sample.rear == ON_PLATFORM and (task is None or task.result.done()):
-                        if task is not None:
-                            task.result.result()
-                            if interrupted_side == "front" and task.pushed:
-                                finished += 1
-                                target = task.target.locked_id if task.target is not None else None
-                                if target:
-                                    excluded.add(target)
-                                log(f"完成第{finished}轮触边处理（方块掉落未确认）")
-                                if limit and finished >= limit:
-                                    return True, f"已完成{finished}轮触边处理"
-                            task = None
-                        interrupted_side, logged_stop = None, False
-                        edge.reset()
-            elif task is None:
-                log(f"开始第{finished + 1}轮：重新选择并锁定方块")
-                task = _PlatformTask(play_round, excluded)
-            elif task.result.done():
-                completed, reason, _ = task.result.result()
-                return completed, reason
+                    task.suspend(sampled_at)
+                    log(f"位置 · 触边 · 暂停推块步骤「{task.phase.value}」 · {status.reason}")
+            elif previous is Position.EDGE:
+                log("位置 · 台上 · 恢复结束")
+                if interrupted_side == "front" and task.phase is PushPhase.PUSH:
+                    if task.has_pushed:
+                        finished += 1
+                        if task.target_id:
+                            excluded.add(task.target_id)
+                        log(f"完成第{finished}轮触边处理（方块掉落未确认）")
+                        if limit and finished >= limit:
+                            return True, f"已完成{finished}轮触边处理"
+                    task.restart(excluded, "直推时前沿触边，开始下一轮搜块")
+                else:
+                    task.resume(sampled_at)
             else:
-                task.dispatch(apply)
+                result = task.tick(excluded)
+                if result is not None:
+                    return result
             sleep(max(0.0, EDGE_POLL_S - (clock() - cycle)))
     finally:
-        if task is not None:
-            task.cancel()
-        try:
-            stop_and_drain(apply, clock, sleep)
-        finally:
-            if task is not None:
-                task.thread.join(0.5)
+        stop_and_drain(apply, clock, sleep)

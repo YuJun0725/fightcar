@@ -1,0 +1,14 @@
+{
+  "gray_channels": [7, 8],
+  "gray_on": [1200, 1200],
+  "gray_off": [1000, 1000],
+  "confirm_s": 0.30,
+  "drive_reverse": true,
+  "retreat_cm": 10.0,
+  "retreat_speed": 180,
+  "retreat_timeout_s": 2.0,
+  "retreat_front_min_cm": 15.0,
+  "climb_speed": 1023,
+  "climb_timeout_s": 2.0,
+  "verify_timeout_s": 1.5
+}

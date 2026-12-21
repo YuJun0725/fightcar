@@ -1,5 +1,7 @@
 {
   "push_start_distance_m": 0.2,
+  "match_push_distance_m": 0.395,
+  "match_align_deg": 11.0,
   "push_speed": 300,
   "push_timeout_s": 5.0,
   "handoff_timeout_s": 1.5,
