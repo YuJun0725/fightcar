@@ -1,8 +1,11 @@
 """Synthetic tag loss, including the real selector, motion loop and front edge hook."""
 import json
+import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'src'))
@@ -64,6 +67,30 @@ class BridgeTests(unittest.TestCase):
         during = [w for t,w in self.commands if .26 < t < .69]
         self.assertTrue(during and all(w.left < w.right < 0 for w in during))
         self.assertTrue(all(w == approach.STOP for t,w in self.commands if t >= .7))
+
+    def test_one_car_bearing_requires_no_yolo_box_or_apriltag_for_a_block(self):
+        car = dict(class_name='car', center_px=[640, 300])
+        other_car = dict(car, center_px=[340, 300])
+        block = dict(class_name='block', bbox_xyxy=[400, 120, 800, 480])
+        tag = SimpleNamespace(tag_id=1, center_px=(500, 300),
+                              corners_px=((470, 270), (530, 270), (530, 330), (470, 330)))
+        frame = SimpleNamespace(shape=(600, 1000, 3))
+        for index, (detections, tags, expected) in enumerate((
+            ([car], [], math.degrees(math.atan2(140, 700))),
+            ([car, other_car], [], None),
+            ([car, block], [], None),
+            ([car], [tag], None),
+            ([], [], None),
+        )):
+            with self.subTest(detections=detections, tags=tags):
+                tag_result = SimpleNamespace(detections=tags, positions=[], warnings=[])
+                self.vision.pipeline = SimpleNamespace(detect=lambda frame, stamp: tag_result)
+                stamp = index * .1
+                with patch('fightcar.vision.block_bridge.time.monotonic', return_value=stamp):
+                    record = self.vision.detect(frame, detections, stamp)
+                view = approach.parse_view(record, 0)
+                self.assertEqual(view.car_only_angle_deg, expected)
+                self.assertIsNone(view.distance_m)
 
     def test_reacquire_true_tag_and_no_distance_on_bridge(self):
         self.frame(0)

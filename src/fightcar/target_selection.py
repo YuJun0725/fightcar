@@ -61,11 +61,11 @@ class LockedTargetSelector:
         with self.guard:
             return self.locked_id is not None or (not self.search_paused and stamp >= self.search_after)
 
-    def select(self, record, tag_id):
+    def select(self, record, tag_id, *, neutral_tag_id=None):
         with self.guard:
-            return self._select(record, tag_id)
+            return self._select(record, tag_id, neutral_tag_id)
 
-    def _select(self, record, tag_id):
+    def _select(self, record, tag_id, neutral_tag_id):
         stamp = record.get("timestamp_s")
         if (record.get("state") != "live" or record.get("pose_status") != "ready"
                 or not record.get("center_geometry") or type(stamp) not in (int,float)
@@ -76,13 +76,14 @@ class LockedTargetSelector:
         if self.search_paused or stamp < self.search_after:
             self.count, self.pending_id = 0, None
             return dict(record, blocks=[], tags=[])
+        allowed_tags = {tag_id} if neutral_tag_id is None else {tag_id, neutral_tag_id}
         candidates = []
         for target in record.get("blocks", []):
             try:
                 point = target["xyz_m"]
                 identity = target["id"]
                 raw = target["raw_distance_m"]
-                if (tag_id not in target["tag_ids"] or not isinstance(identity,str)
+                if (len(allowed_tags.intersection(target["tag_ids"])) != 1 or not isinstance(identity,str)
                         or not identity.startswith("instance:") or len(point)!=3
                         or not all(type(v) in (int,float) and math.isfinite(v) for v in (*point,raw))
                         or point[2]<=0 or raw<=0):
@@ -97,14 +98,17 @@ class LockedTargetSelector:
         chosen = None
         if self.locked_id is None:
             if candidates:
-                best = min(candidates, key=lambda c:(math.hypot(*c["xyz_m"]), abs(c["xyz_m"][0]), c["id"]))
+                best = min(candidates, key=lambda c: (
+                    tag_id not in c["tag_ids"], math.hypot(*c["xyz_m"]), abs(c["xyz_m"][0]), c["id"]
+                ))
                 if best["id"] != self.pending_id:
                     self.pending_id, self.count = best["id"], 0
                 if stamp != self.last_stamp:
                     self.count += 1
                 if self.count >= self.confirm_frames:
                     self.locked_id = best["id"]
-                    self.log(f"锁定方块 B{self.locked_id.rsplit(':',1)[-1]}（Tag ID {tag_id}，"
+                    selected_tag_id = tag_id if tag_id in best["tag_ids"] else neutral_tag_id
+                    self.log(f"锁定方块 B{self.locked_id.rsplit(':',1)[-1]}（Tag ID {selected_tag_id}，"
                              f"中心距离{math.hypot(*best['xyz_m'])*100:.1f}cm）")
             else:
                 self.pending_id, self.count = None, 0
@@ -112,12 +116,13 @@ class LockedTargetSelector:
             chosen = next((c for c in candidates if c["id"] == self.locked_id), None)
         self.last_stamp = stamp
         tags = list(record.get("tags", []))
-        if self.search_on_unresolved and self.locked_id is None and not candidates:
-            tags = [t for t in tags if t.get("id") != tag_id]
-        if (self.locked_id is None and not candidates and excluded and not record.get("warnings")
-                and sum(t.get("id") == tag_id for t in tags) == sum(c["tag_ids"].count(tag_id) for c in excluded)):
-            tags = [t for t in tags if t.get("id") != tag_id]
-        # 待确认/丢失时保持停车语义，不把另一个同ID块当成新搜索目标。
+        if self.locked_id is None and not candidates:
+            visible_count = sum(t.get("id") in allowed_tags for t in tags)
+            excluded_count = sum(number in allowed_tags for c in excluded for number in c["tag_ids"])
+            if self.search_on_unresolved or (excluded and not record.get("warnings")
+                                             and visible_count == excluded_count):
+                tags = [t for t in tags if t.get("id") not in allowed_tags]
+        # 待确认或已锁定目标丢失时继续停车等待。
         if chosen is None and (candidates or self.locked_id is not None):
             tags.append({"id":tag_id})
         return dict(record, blocks=[] if chosen is None else [chosen], tags=tags)

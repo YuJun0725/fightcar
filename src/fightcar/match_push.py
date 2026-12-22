@@ -8,20 +8,27 @@ from fightcar.edge_stop import STOP, STOP_TIMEOUT_S
 from fightcar.models import WheelCommand
 
 
+CENTERED_ANGLE_DEG = 5.0
+CAR_SPEED_SCALE = 1.5
+CAR_STEER_STEP = round(approach.STEER_STEP * CAR_SPEED_SCALE)
+
+
 class PushPhase(Enum):
     SEARCH = "搜块"
     CONFIRM = "确认锁定"
     PATROL = "巡逻换位"
     APPROACH = "对准并靠近"
     PUSH = "直推"
+    TRACK_CAR = "跟踪敌方小车"
 
 
 class PushTask:
     def __init__(self, config, motion, reader, apply, clock, *, log=print, trace=None):
         self.config = config
-        self.motion = dict(motion, stop_distance_m=config["push_start_distance_m"],
-                           align_deg=config["match_align_deg"], require_align_at_stop=True,
-                           steer_in_steps=True)
+        # 比赛停用 20 cm 内的 11° 近距对准，全程用普通靠近的角度判据。
+        self.motion = dict(motion, require_align_at_stop=False, steer_in_steps=True)
+        self.car_motion = dict(self.motion, forward_speed=round(motion["forward_speed"] * CAR_SPEED_SCALE),
+                               yolo_bridge=False)
         self.reader = reader
         self.apply = reader.wrap_apply(apply, clock=clock)
         self.clock = clock
@@ -124,11 +131,18 @@ class PushTask:
             # 本轮已发停车。下一轮按新画面计算动作。
             return None
 
-        if self.phase in (PushPhase.SEARCH, PushPhase.CONFIRM):
-            return self._search(view, now)
+        if self.phase in (PushPhase.APPROACH, PushPhase.PUSH):
+            return self._approach(view, now, excluded)
+        if self.phase is not PushPhase.TRACK_CAR and view is not None and view.car_only_angle_deg is not None:
+            self._enter(PushPhase.TRACK_CAR, now, f"画面中仅有车框 · 偏角 {view.car_only_angle_deg:+.1f}°"
+                        f" · 前进基准 {self.car_motion['forward_speed']}")
+            self.reader.target_observed = True
+            self.settling = True
+        if self.phase is PushPhase.TRACK_CAR:
+            return self._track_car(view, now, excluded)
         if self.phase == PushPhase.PATROL:
             return self._patrol(view, now, excluded)
-        return self._approach(view, now, excluded)
+        return self._search(view, now)
 
     def _search(self, view, now):
         if view is not None and view.distance_m is not None:
@@ -189,15 +203,33 @@ class PushTask:
             self.restart(excluded, "巡逻发现目标或换位完成")
         return None
 
+    def _track_car(self, view, now, excluded):
+        if view is None or view.car_only_angle_deg is None:
+            self.apply(STOP)
+            reason = "画面失效" if view is None else "车框消失或画面出现其他目标"
+            self.restart(excluded, f"{reason}，结束跟踪并重新搜块")
+            return None
+
+        action, wheels = approach.steer_toward(view.car_only_angle_deg, self.car_motion,
+                                              approaching=self.motion_phase == approach.APPROACH_PHASE,
+                                              steer_step=CAR_STEER_STEP)
+        self._apply_motion(view, now, action, wheels)
+        return None
+
     def _approach(self, view, now, excluded):
         if view is not None and view.distance_m is not None:
             if self.last_seen != view.timestamp:
                 self.last_seen = view.timestamp
                 self.loss_deadline = view.timestamp + self.motion["lost_timeout_s"]
                 self.lost_move_requested_at = self.lost_move_started_at = None
-            if self.phase is PushPhase.APPROACH and view.distance_m < self.config["match_push_distance_m"]:
-                # 直推沿用靠近的动作与视觉锁定，只更新阶段供触边处理使用。
-                self._set_phase(PushPhase.PUSH, now, f"中心距离 {view.distance_m * 100:.2f} cm")
+            if self.phase is PushPhase.APPROACH:
+                centered = abs(view.angle_deg) <= CENTERED_ANGLE_DEG
+                limit_key = "match_push_centered_distance_m" if centered else "match_push_distance_m"
+                distance_limit = self.config[limit_key]
+                if view.distance_m <= distance_limit:
+                    # 直推沿用靠近的动作与视觉锁定，只更新阶段供触边处理使用。
+                    self._set_phase(PushPhase.PUSH, now, f"中心距离 {view.distance_m * 100:.2f} cm"
+                                    f" · 偏角 {view.angle_deg:+.2f}° · 门槛 {distance_limit * 100:g} cm")
         elif now >= self.loss_deadline:
             self.apply(STOP)
             self.restart(excluded, "目标丢失超时")
@@ -220,18 +252,10 @@ class PushTask:
                    or now - self.lost_move_started_at < self.config["lost_forward_s"])):
             speed = self.motion["forward_speed"] * self.motion["forward_sign"]
             action, wheels = approach.LOST_ADVANCE_PHASE, WheelCommand(speed, speed)
-        if self.motion_phase is not None and action != self.motion_phase:
-            self.motion_phase = None
-            self.stop_requested_at = self.stopped_at = None
-            self.settling = True
-        if self.settling:
-            if self._stop(now) and view is not None and view.timestamp >= self.stopped_at + approach.SETTLE_S:
-                self.settling = False
+
+        ready = self._apply_motion(view, now, action, wheels)
+        if ready is None:
             return None
-        if action != self.motion_phase and wheels != STOP:
-            self.log(f"靠近动作 · {action}")
-        self.motion_phase = action if wheels != STOP else None
-        ready = self.apply(wheels)
         if self.phase is PushPhase.PUSH and action == approach.APPROACH_PHASE and ready:
             self.has_pushed = True
         if action == approach.LOST_ADVANCE_PHASE:
@@ -242,6 +266,23 @@ class PushTask:
             elif self.lost_move_started_at is None and now - self.lost_move_requested_at >= STOP_TIMEOUT_S:
                 raise TimeoutError("失视补前进指令未能发完")
         return None
+
+    def _apply_motion(self, view, now, action, wheels):
+        if self.motion_phase is not None and action != self.motion_phase:
+            self.motion_phase = None
+            self.stop_requested_at = self.stopped_at = None
+            self.settling = True
+        if self.settling:
+            if self._stop(now) and view is not None and view.timestamp >= self.stopped_at + approach.SETTLE_S:
+                self.settling = False
+            return None
+        if action != self.motion_phase and wheels != STOP:
+            if self.phase is PushPhase.TRACK_CAR:
+                self.log(f"跟车动作 · {'差速前进' if action == approach.APPROACH_PHASE else action}")
+            else:
+                self.log(f"靠近动作 · {action}")
+        self.motion_phase = action if wheels != STOP else None
+        return self.apply(wheels)
 
     def _stop(self, now):
         if self.stop_requested_at is None:

@@ -108,7 +108,9 @@ def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
                     log(f"位置 · 触边 · 暂停推块步骤「{task.phase.value}」 · {status.reason}")
             elif previous is Position.EDGE:
                 log("位置 · 台上 · 恢复结束")
-                if interrupted_side == "front" and task.phase is PushPhase.PUSH:
+                if task.phase is PushPhase.TRACK_CAR:
+                    task.restart(excluded, "跟踪敌方小车时触边，恢复后重新搜块")
+                elif interrupted_side == "front" and task.phase is PushPhase.PUSH:
                     if task.has_pushed:
                         finished += 1
                         if task.target_id:

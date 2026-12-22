@@ -1,9 +1,8 @@
-"""监测台面状态，确认掉台后调用角位上台程序。"""
+"""监测台面状态，确认掉台后执行 v19 重登。"""
 
 import argparse
 from collections import deque
 from contextlib import contextmanager
-import json
 from pathlib import Path
 import signal
 import subprocess
@@ -161,37 +160,55 @@ def sensor_input(up):
         up.ADC_IO_Close()
 
 
-def monitor(up, recover):
-    from fightcar.edge_detection_and_recovery import EdgeSample, edge_side
+def wait_for_drop(read, machine, report, *, drive_tick=None, clock=time.monotonic, sleep=time.sleep):
+    """连续记录触边起点，按比赛的掉台采样周期更新状态。"""
+    from fightcar.edge_detection_and_recovery import EDGE_POLL_S, EdgeSample, edge_side
+    from fightcar.edge_stop import MAX_SAMPLE_S, SensorReadError
 
-    machine = PlatformState()
-    print("开始监测 · 初始台上 · 确认掉台后将自动调用角位上台 · Ctrl+C 退出", flush=True)
+    last_edge_at = None
+    touching_edge = False
+    next_drop_sample = clock()
     while True:
-        last_edge_at = None
-        touching_edge = False
+        cycle = clock()
+        adc7, adc8, rear, front = read()
+        now = clock()
+        if now - cycle > MAX_SAMPLE_S:
+            raise SensorReadError("掉台传感器采样超时")
+        if any(type(value) is not int or not 0 <= value <= 65535 for value in (adc7, adc8)):
+            raise SensorReadError(f"灰度读数无效 · ADC7={adc7} ADC8={adc8}")
+        if now >= next_drop_sample:
+            next_drop_sample = now + SAMPLE_INTERVAL_S
+            dropped = machine.update(now, adc7, adc8, rear, front, last_edge_at=last_edge_at)
+            report(adc7, adc8, rear, front)
+            if dropped:
+                return machine.drop_reason
+
+        # 输入按右、左排列，转换成触边判定使用的左、右顺序。
+        edge_detected = edge_side(EdgeSample(cycle, (adc7, adc8), front[::-1], rear[::-1])) is not None
+        if edge_detected and not touching_edge:
+            last_edge_at = cycle
+        touching_edge = edge_detected
+        if drive_tick is not None:
+            drive_tick()
+        sleep(max(0.0, EDGE_POLL_S - (clock() - cycle)))
+
+
+def monitor(up, recover):
+    machine = PlatformState()
+    print("开始监测 · 初始台上 · 确认掉台后执行 v19 重登 · Ctrl+C 退出", flush=True)
+
+    def report(adc7, adc8, rear, front):
+        front_mean, rear_mean = machine.means
+        state = "台上" if machine.on_platform else "台下"
+        print(f"{time.strftime('%H:%M:%S')}  ADC7={adc7} ADC8={adc8}"
+              f"  IO4={rear[0]} IO6={rear[1]}  IO1={front[0]} IO2={front[1]}"
+              f"  近0.5秒均值={front_mean:.1f}/{rear_mean:.1f}  {state}", flush=True)
+
+    while True:
         with sensor_input(up) as read:
-            while True:
-                adc7, adc8, rear_photo, shovel_photo = read()
-                now = time.monotonic()
-                dropped = machine.update(now, adc7, adc8, rear_photo, shovel_photo,
-                                         last_edge_at=last_edge_at)
-                # 光电元组原顺序为右、左。独立监测只记录触边起点。
-                edge_detected = edge_side(EdgeSample(now, (adc7, adc8), shovel_photo[::-1],
-                                                    rear_photo[::-1])) is not None
-                if edge_detected and not touching_edge:
-                    last_edge_at = now
-                touching_edge = edge_detected
-                front_mean, rear_mean = machine.means
-                state = "台上" if machine.on_platform else "台下"
-                print(f"{time.strftime('%H:%M:%S')}  ADC7={adc7} ADC8={adc8}"
-                      f"  IO4={rear_photo[0]} IO6={rear_photo[1]}  IO1={shovel_photo[0]} IO2={shovel_photo[1]}"
-                      f"  近0.5秒均值={front_mean:.1f}/{rear_mean:.1f}  {state}", flush=True)
-                if dropped:
-                    break
-                time.sleep(SAMPLE_INTERVAL_S)
-        print(f"确认掉台 · 至少一路灰度 5 帧中有至少 2 帧跳变超过 50%"
-              f" · {machine.drop_reason} · 开始角位上台",
-              flush=True)
+            reason = wait_for_drop(read, machine, report)
+        print(f"确认掉台 · 至少一路灰度 5 帧中有至少 2 帧下降超过 50%"
+              f" · {reason} · 开始 v19 重登", flush=True)
         try:
             result = recover()
         except subprocess.TimeoutExpired:
@@ -208,42 +225,27 @@ def monitor(up, recover):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-dir", type=Path, default=Path("/home/bcsh/hsy/ceshi"),
-                        help="包含 fightcar、config 和角位上台程序的小车部署目录")
-    root = parser.parse_args().project_dir.resolve()
+                        help="小车部署目录或工程根目录")
+    parser.add_argument("--vision-port", type=int, default=8080, help="v19 使用的相机预览端口，默认 %(default)s")
+    args = parser.parse_args()
+    if not 1 <= args.vision_port <= 65535:
+        parser.error("视觉端口须为 1～65535")
+    root = args.project_dir.resolve()
+    source_root = root / "src" if (root / "src/fightcar").is_dir() else root
     try:
-        sys.path.insert(0, str(root))
-        from board.motor_control import stop
+        sys.path.insert(0, str(source_root))
         from fightcar.edge_stop import interrupt
-        from fightcar.match_run import load_config, run_process
+        from fightcar.match_run import load_config, prepare_v19_entry
         from uptech import UpTech
 
         match_config = root / "config/match_run.json"
         push_config = root / "config/push_test.json"
         config = load_config(match_config)
-        entry_dir = (root / config["entry_dir"]).resolve()
-        entry = entry_dir / "entry_for_match.py"
-        for path in (entry, entry_dir / "corner_simple_copy.py", push_config):
-            if not path.is_file():
-                raise OSError(f"缺少角位上台所需文件 {path}")
-        drive = json.loads((entry_dir / "config/align_test.json").read_text(encoding="utf-8-sig"))["drive"]
-        ids = (drive["left_id"], drive["right_id"])
-        up = UpTech()
-
-        def stop_motors():
-            up.CDS_Open()
-            try:
-                stop(up, ids)
-            finally:
-                up.CDS_Close()
-
-        def recover():
-            command = [sys.executable, "-u", str(entry), "--config", str(match_config),
-                       "--push-config", str(push_config)]
-            return run_process(command, entry_dir, config["entry_timeout_s"], stop_motors)
+        enter = prepare_v19_entry(source_root, match_config, push_config, config, args.vision_port)
 
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, interrupt)
-        monitor(up, recover)
+        monitor(UpTech(), lambda: enter(full_route=True))
     except KeyboardInterrupt:
         print("\n已停止监测", flush=True)
         return 130

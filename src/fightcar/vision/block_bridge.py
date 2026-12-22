@@ -33,18 +33,26 @@ class BlockBridge:
             tags.append(dict(id=d.tag_id, center=[d.center_px[0]/w, d.center_px[1]/h],
                              bbox=[min(xs)/w, min(ys)/h, max(xs)/w, max(ys)/h]))
         boxes = []
+        cars = []
         for t in targets:
             if t['class_name'] == 'block':
                 x1, y1, x2, y2 = t['bbox_xyxy']
                 boxes.append([x1/w, y1/h, x2/w, y2/h])
+            elif t['class_name'] == 'car':
+                cars.append(t['center_px'][0])
         blocks = [dict(id=p.target_id, tag_ids=p.tag_ids, xyz_m=p.position_m,
                        raw_distance_m=math.hypot(*p.raw_position_m))
                   for p in result.positions if p.kind == 'block']
+        # 前置相机的单对手场景。未测出距离的标签和 YOLO 块框也算看到了块。
+        car_angle = self.bearing_deg(cars[0]) if len(cars) == 1 and not (boxes or tags or blocks) else None
         record = dict(state='live', timestamp_s=stamp, pose_status='ready', center_geometry=True,
                       bridge_id=self.fusion.cfg['target_tag_id'],
-                      tags=tags, blocks=blocks, warnings=result.warnings)
+                      tags=tags, blocks=blocks, warnings=result.warnings, car_only_angle_deg=car_angle)
         self.bind(record, boxes, w, time.monotonic())
         return record
+
+    def bearing_deg(self, pixel_x):
+        return math.degrees(math.atan2(pixel_x - self.cx, self.fx))
 
     def bind(self, record, boxes, width, now):
         # A readable ID alone cannot identify a particular instance when several share it.
@@ -72,6 +80,6 @@ class BlockBridge:
             last = result['last_tag_timestamp_s']
             record['bridge'] = dict(instance=self.owner, tag_id=wanted, tag_at=last,
                                     until=last+cfg['hold_s'],
-                                    angle_deg=math.degrees(math.atan2(x-self.cx, self.fx)))
+                                    angle_deg=self.bearing_deg(x))
         elif result['state'] not in ('tag', 'confirming'):
             self.owner = None

@@ -24,6 +24,19 @@ from fightcar.target_selection import LockedTargetSelector, StationaryReader
 from fightcar.push_cycles import configure_cycles, run_cycles, simulate_cycles, run_with_research
 
 
+def add_block_id_args(parser):
+    parser.add_argument("--enemy-tag-id", type=int, help="敌方能量块 AprilTag ID，0～586，默认使用靠近配置")
+    parser.add_argument("--neutral-tag-id", type=int, help="中立能量块 AprilTag ID，0～586")
+
+
+def load_motion_config(path, *, speed=None, enemy_tag_id=None, neutral_tag_id=None):
+    motion = approach.load_config(path, speed_override=speed, target_tag_id=enemy_tag_id)
+    if neutral_tag_id is not None and (type(neutral_tag_id) is not int or not 0 <= neutral_tag_id <= 586):
+        raise ValueError("中立能量块 AprilTag ID 须为 0～586 的整数")
+    if neutral_tag_id == motion["target_tag_id"]:
+        raise ValueError("敌方和中立能量块须使用不同的 AprilTag ID")
+    motion["neutral_tag_id"] = neutral_tag_id
+    return motion
 
 
 def load_config(path, *, speed=None, distance_cm=None, match_protection=False):
@@ -34,22 +47,25 @@ def load_config(path, *, speed=None, distance_cm=None, match_protection=False):
     cfg.setdefault("target_select_frames", 3)
     cfg.setdefault("lost_forward_s", 0.0)
     cfg.setdefault("edge_pause_s", 2.0)
-    cfg.setdefault("match_push_distance_m", .395)
-    cfg.setdefault("match_align_deg", 11.0)
+    cfg.setdefault("match_push_distance_m", .4)
+    cfg.setdefault("match_push_centered_distance_m", .385)
     LockedTargetSelector(cfg["target_select_frames"])
     cfg.setdefault("front_confirm_ms", 50)
     EdgeConfirmation((2, 1), confirm_ms=cfg["front_confirm_ms"], log=lambda message: None)
     if speed is not None:
         cfg["push_speed"] = speed
     if distance_cm is not None:
-        key = "match_push_distance_m" if match_protection else "push_start_distance_m"
-        cfg[key] = distance_cm / 100
+        if match_protection:
+            cfg["match_push_distance_m"] = distance_cm / 100
+            cfg["match_push_centered_distance_m"] = distance_cm / 100
+        else:
+            cfg["push_start_distance_m"] = distance_cm / 100
     for key, low, high in (("push_speed", 1, 512), ("backoff_speed", 1, 512),
                             ("push_confirm_frames", 1, 10)):
         if type(cfg[key]) is not int or not low <= cfg[key] <= high:
             raise ValueError(f"{key} 须为 {low}～{high} 的整数")
     for key, low, high in (("push_start_distance_m", .10, 1.), ("match_push_distance_m", .10, 1.),
-                            ("match_align_deg", 1., 20.), ("push_timeout_s", .1, 60.),
+                            ("match_push_centered_distance_m", .10, 1.), ("push_timeout_s", .1, 60.),
                             ("handoff_timeout_s", .3, 5.), ("backoff_s", 0., 2.), ("lost_forward_s", 0., 2.), ("edge_pause_s", 0., 10.)):
         value = cfg[key]
         if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
@@ -242,17 +258,19 @@ def main():
     parser.add_argument("--edge-config", type=Path, default=Path("config/edge_stop.json"))
     parser.add_argument("--speed", type=int, help="靠近速度，比赛模式也用于直推")
     parser.add_argument("--push-speed", type=int, help="独立试推使用的直推速度，1～512")
-    parser.add_argument("--push-distance-cm", type=float, help="切换推行的相机到方块中心距离，厘米")
+    parser.add_argument("--push-distance-cm", type=float, help="覆盖直推距离，比赛模式两档都使用该值（厘米）")
     parser.add_argument("--vision-port", type=int)
     parser.add_argument("--vision-only", action="store_true", help="平地纯视觉试推，不打开ADC或IO，无触边保护")
     parser.add_argument("--push-s", type=float, help="纯视觉直推秒数，默认0.5，不能超过push_timeout_s")
-    parser.add_argument("--yolo-bridge", action="store_true", help="已锁定方块丢码时用同帧YOLO续跟，需开启融合预览")
+    parser.add_argument("--yolo-bridge", action="store_true",
+                        help="使用融合预览续跟方块。比赛模式可在画面无块时跟车")
     parser.add_argument("--hardware", action="store_true", help="控制实车，默认仅用模拟输入")
     parser.add_argument("--platform-guard", action="store_true", help="组合入口：台上动作要求后IO4/6均在台内")
     parser.add_argument("--match-protection", action="store_true", help="比赛模式：并行监测触边和掉台")
     parser.add_argument("--loop", action="store_true", help="每轮完成后转向，再选择下一块")
     parser.add_argument("--rounds", type=int, help="循环轮数，0表示直到人工中断")
     parser.add_argument("--measure", action="store_true", help="只读前方光电，不启动电机")
+    add_block_id_args(parser)
     args = parser.parse_args()
     if args.vision_only and (args.platform_guard or args.measure or args.match_protection):
         parser.error("--vision-only 与传感器测量、台面保护和比赛保护互斥")
@@ -306,19 +324,22 @@ def run_push(args, trace, *, log_output=False):
         if args.rounds is not None:
             cfg["cycle_round_limit"] = args.rounds
             configure_cycles(cfg)
-        motion = approach.load_config(args.approach_config, speed_override=args.speed)
+        motion = load_motion_config(args.approach_config, speed=args.speed,
+                                    enemy_tag_id=args.enemy_tag_id, neutral_tag_id=args.neutral_tag_id)
         if args.yolo_bridge:
             options = json.loads(Path("config/block_bridge.json").read_text(encoding="utf-8-sig"))
+            bridge_tag_id = options["target_tag_id"]
             if (not .05 <= options["max_frame_age_s"] <= .5 or not .01 <= options["hold_s"] <= 1.
-                    or options["target_tag_id"] != motion["target_tag_id"]):
-                raise ValueError("请核对融合配置的目标ID、帧龄和续跟时限")
+                    or type(bridge_tag_id) is not int
+                    or bridge_tag_id not in (motion["target_tag_id"], motion["neutral_tag_id"])):
+                raise ValueError("请核对融合配置的目标ID、帧龄和续跟时限，目标ID须是可选块之一")
             motion.update(yolo_bridge=True, bridge_frame_age_s=options["max_frame_age_s"],
                           bridge_hold_s=options["hold_s"])
             if args.hardware and not args.measure:
                 from urllib.request import urlopen
                 with urlopen(f"http://127.0.0.1:{args.vision_port}/api/block-targets", timeout=2) as response:
                     initial = json.load(response)
-                if (initial.get("state") != "live" or initial.get("bridge_id") != motion["target_tag_id"]
+                if (initial.get("state") != "live" or initial.get("bridge_id") != bridge_tag_id
                         or not 0 <= time.monotonic()-initial["timestamp_s"] <= .5):
                     raise RuntimeError("请检查融合预览的目标ID和新鲜画面")
                 if args.match_protection:
@@ -374,8 +395,9 @@ def run_push(args, trace, *, log_output=False):
                     age = motion.get("bridge_frame_age_s", approach.MAX_FRAME_AGE_S)
                     selector = LockedTargetSelector(cfg["target_select_frames"], exclude_ids=excluded, max_age_s=age,
                                                     not_before=after, log=log)
-                    return StationaryReader(approach.TargetReader(args.vision_port, motion["target_tag_id"], selector=selector,
-                                                                   yolo_bridge=args.yolo_bridge, trace=trace),
+                    return StationaryReader(approach.TargetReader(args.vision_port, motion["target_tag_id"],
+                                                                   neutral_tag_id=motion["neutral_tag_id"],
+                                                                   selector=selector, yolo_bridge=args.yolo_bridge, trace=trace),
                                             settle_s=approach.SETTLE_S, max_age_s=age,
                                             enabled=motion.get("search_mode", "step") == "step")
                 if args.match_protection:

@@ -85,6 +85,7 @@ class View:
     ambiguous: bool = False
     bridge_tag_at: Optional[float] = None
     bridge_until: Optional[float] = None
+    car_only_angle_deg: Optional[float] = None
 
 
 def load_config(path, *, speed_override=None, target_tag_id=None, follow=False):
@@ -131,17 +132,22 @@ def load_config(path, *, speed_override=None, target_tag_id=None, follow=False):
     return cfg
 
 
-def parse_view(record, tag_id):
+def parse_view(record, tag_id, *, neutral_tag_id=None):
     if (record["state"] != "live" or record["pose_status"] != "ready"
             or not record["center_geometry"]):
         return None
     stamp = record["timestamp_s"]
     if type(stamp) not in (int, float) or not math.isfinite(stamp):
         return None
-    matches = [p for p in record["blocks"] if tag_id in p["tag_ids"]]
+    allowed_tags = {tag_id} if neutral_tag_id is None else {tag_id, neutral_tag_id}
+    matches = [p for p in record["blocks"] if len(allowed_tags.intersection(p["tag_ids"])) == 1]
     if len(matches) != 1:
-        tags = [tag for tag in record["tags"] if tag["id"] == tag_id]
-        return View(stamp, bool(matches or tags), ambiguous=len(matches) > 1 or len(tags) > 1)
+        tags = [tag for tag in record["tags"] if tag["id"] in allowed_tags]
+        car_angle = record.get("car_only_angle_deg")
+        if type(car_angle) not in (int, float) or not -90 < car_angle < 90:
+            car_angle = None
+        return View(stamp, bool(matches or tags), ambiguous=len(matches) > 1 or len(tags) > 1,
+                    car_only_angle_deg=car_angle)
     target = matches[0]
     x, y, z = target["xyz_m"]
     raw_distance = target["raw_distance_m"]
@@ -169,9 +175,10 @@ def bridge_view(view, record, locked_id, tag_id):
 class TargetReader:
     """后台读取板端回环接口，控制循环只读取最近一次观测。"""
 
-    def __init__(self, port, tag_id, *, selector=None, yolo_bridge=False, trace=None):
+    def __init__(self, port, tag_id, *, neutral_tag_id=None, selector=None, yolo_bridge=False, trace=None):
         self.yolo_bridge = yolo_bridge
         self.port, self.tag_id = port, tag_id
+        self.neutral_tag_id = neutral_tag_id
         self.selector = selector
         self.trace = trace
         self.view = None
@@ -187,11 +194,16 @@ class TargetReader:
                 if response.status == 200:
                     record = json.loads(response.read(65536))
                     if self.trace is not None:
-                        self.trace.event("vision_frame", expected_tag_id=self.tag_id, frame=record)
-                    selected = self.selector.select(record, self.tag_id) if self.selector is not None else record
-                    view = parse_view(selected, self.tag_id)
-                    if self.yolo_bridge and self.selector is not None:
-                        view = bridge_view(view, record, self.selector.locked_id, self.tag_id)
+                        self.trace.event("vision_frame", expected_tag_id=self.tag_id,
+                                         neutral_tag_id=self.neutral_tag_id, frame=record)
+                    selected = record
+                    if self.selector is not None:
+                        selected = self.selector.select(record, self.tag_id, neutral_tag_id=self.neutral_tag_id)
+                    view = parse_view(selected, self.tag_id, neutral_tag_id=self.neutral_tag_id)
+                    bridge_tag_id = record.get("bridge_id", self.tag_id)
+                    if (self.yolo_bridge and self.selector is not None
+                            and type(bridge_tag_id) is int and bridge_tag_id in (self.tag_id, self.neutral_tag_id)):
+                        view = bridge_view(view, record, self.selector.locked_id, bridge_tag_id)
                     self.view = view
                 else:
                     self.view = None
@@ -215,6 +227,7 @@ class TargetReader:
 
 
 MAX_STEER_FRACTION = 0.35
+STEER_STEP = 8
 APPROACH_PHASE = "靠近方块"
 LOST_ADVANCE_PHASE = "目标中心暂失·补前进"
 
@@ -228,28 +241,36 @@ def movement(view, last_seen, cfg, *, approaching=False, stop_at_distance=True):
         # 实车上原先的负左、正右指令使车顺时针转。
         return "逆时针搜索", WheelCommand(speed, -speed)
     angle = view.angle_deg
-    alignment_limit = cfg["steer_realign_deg"] if approaching else cfg.get("steer_acquire_deg", cfg["align_deg"])
+    require_alignment = False
     if view.distance_m <= cfg["stop_distance_m"]:
         require_alignment = cfg.get("require_align_at_stop", False)
         if stop_at_distance and (not require_alignment or abs(angle) <= cfg["align_deg"]):
             return "达到目标距离", STOP
-        if require_alignment:
-            alignment_limit = cfg["align_deg"]
+    return steer_toward(angle, cfg, approaching=approaching, align_at_stop=require_alignment)
+
+
+def steer_toward(angle, cfg, *, approaching=False, align_at_stop=False, steer_step=STEER_STEP):
+    if align_at_stop:
+        alignment_limit = cfg["align_deg"]
+    elif approaching:
+        alignment_limit = cfg["steer_realign_deg"]
+    else:
+        alignment_limit = cfg.get("steer_acquire_deg", cfg["align_deg"])
     if abs(angle) > alignment_limit:
         turn = cfg["turn_speed"] if angle > 0 else -cfg["turn_speed"]
         # 按实车反馈修正相机偏角到两侧轮速的符号。
         phase = "右转对准" if turn > 0 else "左转对准"
         return phase, WheelCommand(-turn, turn)
-    return steer_forward(angle, cfg)
+    return steer_forward(angle, cfg, steer_step=steer_step)
 
 
-def steer_forward(angle, cfg):
+def steer_forward(angle, cfg, *, steer_step=STEER_STEP):
     speed = cfg["forward_speed"]
     stepped = cfg.get("steer_in_steps", False)
     magnitude = abs(angle)
     if stepped:
         steps = max(0, int(magnitude) - 2)
-        trim = min(8 * steps, int(speed * MAX_STEER_FRACTION), MAX_WHEEL_SPEED - speed)
+        trim = min(steer_step * steps, int(speed * MAX_STEER_FRACTION), MAX_WHEEL_SPEED - speed)
     else:
         error = max(0.0, magnitude - cfg["steer_deadband_deg"])
         trim = round(min(speed * MAX_STEER_FRACTION, cfg["steer_gain"] * error))

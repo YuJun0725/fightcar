@@ -3,9 +3,7 @@
 import argparse
 from collections import deque
 from contextlib import contextmanager
-import json
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import time
@@ -177,50 +175,19 @@ def monitor(up, recover):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project-dir", type=Path, default=Path("/home/bcsh/hsy/ceshi"),
-                        help="包含 fightcar、config 和角位上台程序的小车部署目录")
-    root = parser.parse_args().project_dir.resolve()
+    # test_1 也可能部署在主工程目录之外，先定位主工程再交给其入口解析参数。
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--project-dir", type=Path, default=Path("/home/bcsh/hsy/ceshi"))
+    args, _ = parser.parse_known_args()
+    root = args.project_dir.resolve()
+    source_root = root / "src" if (root / "src/fightcar").is_dir() else root
+    sys.path.insert(0, str(source_root))
     try:
-        sys.path.insert(0, str(root))
-        from board.motor_control import stop
-        from fightcar.edge_stop import interrupt
-        from fightcar.match_run import load_config, run_process
-        from uptech import UpTech
-
-        match_config = root / "config/match_run.json"
-        push_config = root / "config/push_test.json"
-        config = load_config(match_config)
-        entry_dir = (root / config["entry_dir"]).resolve()
-        entry = entry_dir / "entry_for_match.py"
-        for path in (entry, entry_dir / "corner_simple_copy.py", push_config):
-            if not path.is_file():
-                raise OSError(f"缺少角位上台所需文件 {path}")
-        drive = json.loads((entry_dir / "config/align_test.json").read_text(encoding="utf-8-sig"))["drive"]
-        ids = (drive["left_id"], drive["right_id"])
-        up = UpTech()
-
-        def stop_motors():
-            up.CDS_Open()
-            try:
-                stop(up, ids)
-            finally:
-                up.CDS_Close()
-
-        def recover():
-            command = [sys.executable, "-u", str(entry), "--config", str(match_config),
-                       "--push-config", str(push_config)]
-            return run_process(command, entry_dir, config["entry_timeout_s"], stop_motors)
-
-        for sig in (signal.SIGTERM, signal.SIGHUP):
-            signal.signal(sig, interrupt)
-        monitor(up, recover)
-    except KeyboardInterrupt:
-        print("\n已停止监测", flush=True)
-        return 130
-    except (OSError, RuntimeError, ValueError, KeyError, ImportError) as error:
+        from board.drop_detection_and_recovery import main as monitor_main
+    except ImportError as error:
         print(f"台面监测结束 · {error}", flush=True)
         return 1
+    return monitor_main()
 
 
 if __name__ == "__main__":

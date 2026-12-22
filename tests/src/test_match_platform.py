@@ -102,14 +102,15 @@ class VisionFeed:
         self.selector = LockedTargetSelector(3, clock=clock, log=lambda _: None)
         self.view = None
 
-    def publish(self, stamp, distance=None, *, x=0.0):
+    def publish(self, stamp, distance=None, *, x=0.0, car_only_angle_deg=None):
         blocks, tags = [], []
         if distance is not None:
             blocks = [{"id": "instance:1", "tag_ids": [0], "xyz_m": (x, 0.0, distance),
                        "raw_distance_m": distance}]
             tags = [{"id": 0}]
         record = {"timestamp_s": stamp, "state": "live", "pose_status": "ready",
-                  "center_geometry": True, "blocks": blocks, "tags": tags}
+                  "center_geometry": True, "blocks": blocks, "tags": tags,
+                  "car_only_angle_deg": car_only_angle_deg}
         self.view = parse_view(self.selector.select(record, 0), 0)
 
 
@@ -125,6 +126,65 @@ def make_push_task(platform, log=lambda _: None):
 
 
 class PushTaskTests(unittest.TestCase):
+    def test_car_tracking_scales_wheels_and_stops_when_only_car_condition_ends(self):
+        for loss in ("missing_car", "block_visible", "stale_frame"):
+            with self.subTest(loss=loss):
+                platform = FakePlatform()
+                task, feed = make_push_task(platform)
+                for _ in range(30):
+                    feed.publish(platform.clock(), car_only_angle_deg=3.0)
+                    task.tick(set())
+                    platform.sleep(.01)
+                self.assertEqual(task.phase, PushPhase.TRACK_CAR)
+                self.assertEqual(platform.commands[-1][1], WheelCommand(663, 687))
+
+                for angle, wheels in ((0.0, WheelCommand(675, 675)),
+                                      (-10.0, WheelCommand(771, 579)),
+                                      (30.0, WheelCommand(439, 911))):
+                    feed.publish(platform.clock(), car_only_angle_deg=angle)
+                    task.tick(set())
+                    self.assertEqual(platform.commands[-1][1], wheels)
+                    platform.sleep(.01)
+
+                if loss == "stale_frame":
+                    platform.sleep(task.max_age + .01)
+                else:
+                    feed.publish(platform.clock(), distance=.55 if loss == "block_visible" else None)
+                task.tick(set())
+                self.assertEqual(task.phase, PushPhase.SEARCH)
+                self.assertEqual(platform.commands[-1][1], STOP)
+                self.assertFalse(task.has_pushed)
+
+    def test_prefers_enemy_and_falls_back_to_neutral_without_switching_a_lock(self):
+        platform = FakePlatform()
+        selector = LockedTargetSelector(3, clock=platform.clock, log=lambda _: None)
+        enemy = dict(id="instance:1", tag_ids=[3, 3], xyz_m=(0.0, 0.0, 1.2), raw_distance_m=1.2)
+        neutral = dict(id="instance:2", tag_ids=[7], xyz_m=(0.0, 0.0, 0.6), raw_distance_m=0.6)
+        own = dict(id="instance:3", tag_ids=[5], xyz_m=(0.0, 0.0, 0.3), raw_distance_m=0.3)
+        mixed = dict(own, id="instance:4", tag_ids=[3, 7])
+
+        def observe(*blocks, advance=True):
+            if advance:
+                platform.sleep(0.1)
+            record = dict(timestamp_s=platform.clock(), state="live", pose_status="ready",
+                          center_geometry=True, blocks=list(blocks),
+                          tags=[{"id": tag} for block in blocks for tag in block["tag_ids"]])
+            selected = selector.select(record, 3, neutral_tag_id=7)
+            return parse_view(selected, 3, neutral_tag_id=7)
+
+        for _ in range(2):
+            self.assertIsNone(observe(own, neutral, enemy, mixed).distance_m)
+        self.assertIsNone(observe(own, neutral, enemy, mixed, advance=False).distance_m)
+        self.assertEqual(observe(own, neutral, enemy, mixed).distance_m, 1.2)
+        self.assertIsNone(observe(neutral).distance_m)
+        self.assertEqual(selector.locked_id, enemy["id"])
+
+        selector.restart(platform.clock(), {enemy["id"]})
+        for _ in range(2):
+            self.assertIsNone(observe(own, neutral, enemy, mixed).distance_m)
+        self.assertEqual(observe(own, neutral, enemy, mixed).distance_m, 0.6)
+        self.assertEqual(selector.locked_id, neutral["id"])
+
     def test_real_task_runs_from_search_to_front_edge(self):
         platform = FakePlatform()
         task, feed = make_push_task(platform)
@@ -192,7 +252,7 @@ class PushTaskTests(unittest.TestCase):
             platform.sleep(0.01)
 
         for _ in range(30):
-            tick(0.395, 25.0)
+            tick(0.401, 25.0)
         self.assertEqual(task.phase, PushPhase.APPROACH)
         self.assertEqual(platform.commands[-1][1], WheelCommand(293, 607))
 
@@ -203,11 +263,11 @@ class PushTaskTests(unittest.TestCase):
                               (2.0, APPROACH_FORWARD), (-5.0, WheelCommand(474, 426)),
                               (-21.0, WheelCommand(602, 298)), (-22.0, WheelCommand(607, 293))):
             with self.subTest(angle=angle):
-                tick(0.395, angle)
+                tick(0.401, angle)
                 self.assertEqual(platform.commands[-1][1], wheels)
 
         commands_before = len(platform.commands)
-        tick(0.3949, 30.0)
+        tick(0.4, 30.0)
         self.assertEqual(task.phase, PushPhase.PUSH)
         self.assertTrue(task.has_pushed)
         self.assertEqual([wheels for _, wheels, _ in platform.commands[commands_before:]],
@@ -225,18 +285,34 @@ class PushTaskTests(unittest.TestCase):
 
         tick(0.201, 11.1)
         self.assertEqual(platform.commands[-1][1], WheelCommand(378, 522))
-        for _ in range(20):
-            tick(0.20, 11.1)
-        self.assertEqual(platform.commands[-1][1], WheelCommand(-400, 400))
-        for _ in range(20):
-            tick(0.20, 11.0)
-        self.assertEqual(platform.commands[-1][1], WheelCommand(378, 522))
+        for distance in (0.20, 0.19):
+            tick(distance, 11.1)
+            self.assertEqual(platform.commands[-1][1], WheelCommand(378, 522))
 
         tick(None)
         self.assertEqual(platform.commands[-1][1], STOP)
         platform.sleep(1)
         tick(None)
         self.assertEqual(task.phase, PushPhase.SEARCH)
+
+    def test_push_uses_two_distance_limits_at_five_degrees(self):
+        for angle, limit in ((-5.01, 0.4), (-5.0, 0.385), (5.0, 0.385), (5.01, 0.4)):
+            with self.subTest(angle=angle):
+                platform = FakePlatform()
+                task, feed = make_push_task(platform)
+
+                def tick(distance):
+                    feed.publish(platform.clock(), distance)
+                    if feed.view is not None and feed.view.distance_m is not None:
+                        feed.view = replace(feed.view, angle_deg=angle)
+                    task.tick(set())
+                    platform.sleep(0.01)
+
+                for _ in range(30):
+                    tick(limit + 0.0001)
+                self.assertEqual(task.phase, PushPhase.APPROACH)
+                tick(limit)
+                self.assertEqual(task.phase, PushPhase.PUSH)
 
 
 class MatchPlatformTests(unittest.TestCase):
@@ -349,14 +425,19 @@ class MatchPlatformTests(unittest.TestCase):
         state.update(0.3, 199, 0)
         self.assertEqual(state.recent_jumps[-1][1:], (True, True))
 
-    def test_edge_resumes_same_phase_except_for_front_edge_during_push(self):
+    def test_edge_restarts_search_after_car_tracking_or_front_edge_during_push(self):
         for phase in PushPhase:
             for side in ("front", "rear"):
                 with self.subTest(phase=phase, side=side):
                     platform = FakePlatform(side=side)
                     task = TrackingTask(platform, phase)
                     self.assertEqual(platform.run(task), (True, "task resumed"))
-                    expected = ("restart", {"instance:1"}) if (phase is PushPhase.PUSH and side == "front") else ("resume", phase)
+                    if phase is PushPhase.TRACK_CAR:
+                        expected = ("restart", set())
+                    elif phase is PushPhase.PUSH and side == "front":
+                        expected = ("restart", {"instance:1"})
+                    else:
+                        expected = ("resume", phase)
                     self.assertEqual(task.events, [("suspend", phase), expected])
                     after_hit = [entry for entry in platform.commands if entry[0] >= platform.hit_at]
                     braking = REVERSE if side == "front" else WheelCommand(450, 450)

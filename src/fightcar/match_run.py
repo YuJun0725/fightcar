@@ -12,6 +12,7 @@ from threading import Thread
 import time
 import urllib.request
 
+from fightcar import push_test
 from fightcar.platform_state import wait_state
 from fightcar.match_platform import PLATFORM_DROPPED, Position
 from fightcar.match_log import MatchLog, TracedUpTech, latest_match_log
@@ -116,6 +117,43 @@ def run_process(command,cwd,timeout=None,stop_after_abort=None,*,completed_codes
                         exit_code=process.returncode)
 
 
+def stop_motors(config_file, *, trace=None):
+    from board.motor_control import stop
+    from uptech import UpTech
+
+    drive = json.loads(config_file.read_text(encoding="utf-8-sig"))["drive"]
+    up = UpTech()
+    if trace is not None:
+        up = TracedUpTech(up, trace)
+    up.CDS_Open()
+    try:
+        stop(up, (drive["left_id"], drive["right_id"]))
+    finally:
+        up.CDS_Close()
+
+
+def prepare_v19_entry(source_root, match_config, push_config, config, vision_port, *, trace=None):
+    """检查登台文件，提供比赛和独立掉台调试共用的登台入口。"""
+    entry_dir = (source_root / config["entry_dir"]).resolve()
+    v19_dir = push_config.parent.parent / "library/corner_entry_v19/ceshi/corner_entry"
+    script = entry_dir / "entry_v19_for_match.py"
+    drive_config = v19_dir / "config/align_test.json"
+    for path in (script, v19_dir / "corner_simple_adc3.py", drive_config, push_config):
+        if not path.is_file():
+            raise FileNotFoundError(f"缺少 v19 登台所需文件：{path}")
+    command = [sys.executable, "-u", str(script), "--config", str(match_config),
+               "--push-config", str(push_config), "--v19-dir", str(v19_dir),
+               "--vision-port", str(vision_port)]
+
+    def enter(*, full_route):
+        args = command + ["--full-route"] if full_route else command
+        return run_process(args, entry_dir, config["entry_timeout_s"],
+                           lambda: stop_motors(drive_config, trace=trace),
+                           trace=trace, stage="reentry" if full_route else "initial_entry")
+
+    return enter
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',type=Path,default=Path('config/match_run.json'))
@@ -126,6 +164,7 @@ def main():
     parser.add_argument('--speed',type=int,help='对准靠近和直推共用的前进控制值')
     parser.add_argument('--push-speed',type=int,help='兼容旧命令，请用 --speed 设置比赛推块速度')
     parser.add_argument('--vision-port',type=int,default=8080)
+    push_test.add_block_id_args(parser)
     a=parser.parse_args()
     if a.measure and not a.hardware:parser.error('--measure需要--hardware')
     for value in (a.speed,a.push_speed):
@@ -155,14 +194,17 @@ def run_match(a, trace):
     try:
         config_path=a.config.resolve();cfg=load_config(config_path)
         trace.event("match_config", config=cfg)
-        if not a.hardware:
-            ok,reason=run_flow(lambda:'on',lambda:0,lambda:0,log,start_on_platform=a.start_on_platform)
-            log('仅流程模拟：'+reason);return 0 if ok else 1
         root=Path(__file__).resolve().parents[1]
         config_dir = root / 'config'
         if not config_dir.is_dir():
             config_dir = root.parent / 'config'
-        from fightcar import push_test
+        approach_config = config_dir / 'approach_test.json'
+        if a.enemy_tag_id is not None or a.neutral_tag_id is not None:
+            push_test.load_motion_config(approach_config, enemy_tag_id=a.enemy_tag_id,
+                                         neutral_tag_id=a.neutral_tag_id)
+        if not a.hardware:
+            ok,reason=run_flow(lambda:'on',lambda:0,lambda:0,log,start_on_platform=a.start_on_platform)
+            log('仅流程模拟：'+reason);return 0 if ok else 1
         from fightcar.edge_stop import gray_inputs,rear_photo_input
         from fightcar.photo_confirmation import read_batch
         from uptech import UpTech
@@ -197,40 +239,25 @@ def run_match(a, trace):
         if (camera.get('state')!='live' or camera.get('pose_status')!='ready' or not camera.get('center_geometry')
                 or type(stamp) not in (int,float) or not 0<=time.monotonic()-stamp<=push_test.approach.MAX_FRAME_AGE_S):
             raise RuntimeError('相机识别服务未就绪，请先启动相机预览')
-        entry_dir=(root/cfg['entry_dir']).resolve()
-        v19_dir = config_dir.parent / 'library/corner_entry_v19/ceshi/corner_entry'
-        def stop_motors(config_file):
-            from board.motor_control import stop
-            drive=json.loads(config_file.read_text())['drive']
-            up=TracedUpTech(UpTech(), trace);up.CDS_Open()
-            try:stop(up,(drive['left_id'],drive['right_id']))
-            finally:up.CDS_Close()
-        def run_v19_entry(*, full_route):
-            script = entry_dir / 'entry_v19_for_match.py'
-            for path in (script, v19_dir / 'corner_simple_adc3.py'):
-                if not path.is_file():
-                    raise RuntimeError(f'缺少 v19 登台文件：{path}')
-            command = [sys.executable, '-u', str(script), '--config', str(config_path),
-                       '--push-config', str(push_config), '--v19-dir', str(v19_dir),
-                       '--vision-port', str(a.vision_port)]
-            if full_route:
-                command.append('--full-route')
-            return run_process(command, entry_dir, cfg['entry_timeout_s'],
-                               lambda: stop_motors(v19_dir / 'config/align_test.json'),
-                               trace=trace, stage="reentry" if full_route else "initial_entry")
+        enter = prepare_v19_entry(root, config_path, push_config, cfg, a.vision_port, trace=trace)
 
         def push():
             command = [sys.executable, '-u', '-m', 'fightcar.push_test', '--hardware', '--match-protection',
                        '--vision-port', str(a.vision_port), '--config', str(push_config),
-                       '--approach-config', str(config_dir / 'approach_test.json'),
+                       '--approach-config', str(approach_config),
                        '--edge-config', str(config_dir / 'edge_stop.json')]
             if not a.single_push:command.append('--loop')
             if a.speed is not None:command+=['--speed',str(a.speed)]
-            return run_process(command, root, stop_after_abort=lambda: stop_motors(config_dir / 'edge_stop.json'),
+            if a.enemy_tag_id is not None:
+                command.extend(('--enemy-tag-id', str(a.enemy_tag_id)))
+            if a.neutral_tag_id is not None:
+                command.extend(('--neutral-tag-id', str(a.neutral_tag_id)))
+            return run_process(command, root,
+                               stop_after_abort=lambda: stop_motors(config_dir / 'edge_stop.json', trace=trace),
                                completed_codes=(0, PLATFORM_DROPPED), trace=trace, stage="platform")
-        ok, reason = run_flow(read_state, lambda: run_v19_entry(full_route=True), push, log=log,
+        ok, reason = run_flow(read_state, lambda: enter(full_route=True), push, log=log,
                               start_on_platform=a.start_on_platform,
-                              initial_enter=lambda: run_v19_entry(full_route=False))
+                              initial_enter=lambda: enter(full_route=False))
         log(reason);return 0 if ok else 1
     except KeyboardInterrupt:
         trace.event("interrupted")

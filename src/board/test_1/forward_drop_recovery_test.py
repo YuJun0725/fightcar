@@ -1,20 +1,16 @@
-"""从台上持续直行，确认掉台后停车，再尝试一次角位登台。"""
+"""从台上持续直行，确认掉台后停车，再执行一次 v19 重登。"""
 
 import argparse
-import json
 import logging
 from pathlib import Path
 import signal
 import subprocess
 import sys
-import time
-
-from drop_detection_and_recovery import PlatformState, SAMPLE_INTERVAL_S, sensor_input
 
 
 def forward_until_drop(up, config):
+    from board.drop_detection_and_recovery import PlatformState, sensor_input, wait_for_drop
     from fightcar.control.drive import drive_output
-    from fightcar.edge_stop import MAX_SAMPLE_S, PERIOD_S, SensorReadError
     from fightcar.follow_log import MotorTrace
     from fightcar.launch_test import uart_counters
     from fightcar.models import WheelCommand
@@ -26,30 +22,17 @@ def forward_until_drop(up, config):
     logger.addHandler(logging.StreamHandler(sys.stdout))
     motor_trace = MotorTrace(up, config["drive"], logger)
 
+    def report(adc7, adc8, rear, front):
+        print(f"ADC7={adc7} ADC8={adc8} · 后 IO4/6={rear} 前 IO1/2={front}", flush=True)
+
     uart_before = None
     try:
         with sensor_input(up) as read, drive_output(motor_trace, config) as apply:
             apply_with_trace = motor_trace.wrap_apply(apply)
             uart_before = uart_counters()
-            next_sample = time.monotonic()
-            print(f"从台上直行 · 控制值 {speed} · 确认掉台后停车并尝试登台 · Ctrl+C 退出", flush=True)
-            while True:
-                now = time.monotonic()
-                if now >= next_sample:
-                    adc7, adc8, rear, front = read()
-                    sampled_at = time.monotonic()
-                    if sampled_at - now > MAX_SAMPLE_S:
-                        raise SensorReadError("掉台传感器采样超时")
-                    if any(type(value) is not int or not 0 <= value <= 65535 for value in (adc7, adc8)):
-                        raise SensorReadError(f"灰度读数无效 · ADC7={adc7} ADC8={adc8}")
-                    dropped = state.update(sampled_at, adc7, adc8, rear, front)
-                    print(f"ADC7={adc7} ADC8={adc8} · 后 IO4/6={rear} 前 IO1/2={front}", flush=True)
-                    if dropped:
-                        # drive_output 先发完零速并关闭串口，随后 sensor_input 关闭 ADC/IO。
-                        return state.drop_reason
-                    next_sample = max(now + SAMPLE_INTERVAL_S, sampled_at)
-                apply_with_trace(wheels)
-                time.sleep(max(0.0, min(PERIOD_S, next_sample - time.monotonic())))
+            print(f"从台上直行 · 控制值 {speed} · 确认掉台后停车并执行 v19 重登 · Ctrl+C 退出", flush=True)
+            # 返回前 drive_output 先发零速并关闭串口，随后关闭 ADC/IO。
+            return wait_for_drop(read, state, report, drive_tick=lambda: apply_with_trace(wheels))
     finally:
         if uart_before is not None:
             uart_after = uart_counters()
@@ -62,46 +45,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-dir", type=Path, default=Path("/home/bcsh/hsy/ceshi"))
     parser.add_argument("--speed", type=int, default=450, help="直行控制值，默认 %(default)s")
+    parser.add_argument("--vision-port", type=int, default=8080, help="v19 使用的相机预览端口，默认 %(default)s")
     args = parser.parse_args()
+    if not 1 <= args.vision_port <= 65535:
+        parser.error("视觉端口须为 1～65535")
     root = args.project_dir.resolve()
+    source_root = root / "src" if (root / "src/fightcar").is_dir() else root
 
     try:
-        sys.path.insert(0, str(root))
-        from board.motor_control import stop
+        sys.path.insert(0, str(source_root))
         from fightcar.edge_stop import interrupt, load as load_drive_config
-        from fightcar.match_run import load_config, run_process
+        from fightcar.match_run import load_config, prepare_v19_entry
+        from uptech import UpTech
 
         match_path = root / "config/match_run.json"
         push_path = root / "config/push_test.json"
         match = load_config(match_path)
-        entry_dir = (root / match["entry_dir"]).resolve()
-        entry = entry_dir / "entry_for_match.py"
-        for path in (entry, entry_dir / "corner_simple_copy.py", push_path):
-            if not path.is_file():
-                raise FileNotFoundError(f"缺少登台所需文件 {path}")
-        entry_drive = json.loads((entry_dir / "config/align_test.json").read_text(encoding="utf-8-sig"))["drive"]
-        entry_ids = (entry_drive["left_id"], entry_drive["right_id"])
+        enter = prepare_v19_entry(source_root, match_path, push_path, match, args.vision_port)
         config = load_drive_config(root / "config/edge_stop.json", speed_override=args.speed)
         config["drive"]["reverse"] = False  # 沿用触边检测程序验证过的前进方向。
-
-        from uptech import UpTech
-
-        up = UpTech()
-
-        def stop_after_abort():
-            up.CDS_Open()
-            try:
-                stop(up, entry_ids)
-            finally:
-                up.CDS_Close()
 
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, interrupt)
 
-        reason = forward_until_drop(up, config)
-        print(f"确认掉台 · {reason} · 零速指令已发完，开始角位登台", flush=True)
-        command = [sys.executable, "-u", str(entry), "--config", str(match_path), "--push-config", str(push_path)]
-        result = run_process(command, entry_dir, match["entry_timeout_s"], stop_after_abort)
+        reason = forward_until_drop(UpTech(), config)
+        print(f"确认掉台 · {reason} · 零速指令已发完，开始 v19 重登", flush=True)
+        result = enter(full_route=True)
         if result == 0:
             print("角位登台完成且后光电检查通过 · 本次试验结束", flush=True)
             return 0
