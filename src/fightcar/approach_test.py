@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import http.client
 import json
 import math
@@ -10,7 +10,10 @@ from pathlib import Path
 import signal
 import threading
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from fightcar.behaviors.approach_car import CarFrame
 
 from fightcar.control.drive import drive_output
 from fightcar.control.safety import MAX_WHEEL_SPEED
@@ -86,9 +89,12 @@ class View:
     bridge_tag_at: Optional[float] = None
     bridge_until: Optional[float] = None
     car_only_angle_deg: Optional[float] = None
+    car_status: Optional[str] = None
+    car_frame: Optional["CarFrame"] = None
 
 
-def load_config(path, *, speed_override=None, target_tag_id=None, follow=False):
+def load_config(path, *, speed_override=None, target_tag_id=None, follow=False,
+                max_forward_speed=MAX_APPROACH_SPEED):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     cfg.setdefault("steer_acquire_deg", cfg["align_deg"])
     cfg.setdefault("steer_deadband_deg", 2.0)
@@ -114,7 +120,7 @@ def load_config(path, *, speed_override=None, target_tag_id=None, follow=False):
         cfg["target_tag_id"] = target_tag_id
     limit = MAX_WHEEL_SPEED if follow else MAX_APPROACH_SPEED
     for key, low, high in (("target_tag_id", 0, 586), ("search_speed", 1, MAX_APPROACH_SPEED),
-                           ("turn_speed", 1, limit), ("forward_speed", 1, limit)):
+                           ("turn_speed", 1, limit), ("forward_speed", 1, limit if follow else max_forward_speed)):
         if type(cfg[key]) is not int or not low <= cfg[key] <= high:
             raise ValueError(f"{key} 须为 {low}～{high} 的整数")
     for key, low, high in (
@@ -147,14 +153,15 @@ def parse_view(record, tag_id, *, neutral_tag_id=None):
         if type(car_angle) not in (int, float) or not -90 < car_angle < 90:
             car_angle = None
         return View(stamp, bool(matches or tags), ambiguous=len(matches) > 1 or len(tags) > 1,
-                    car_only_angle_deg=car_angle)
+                    car_only_angle_deg=car_angle, car_status=record.get("car_status"))
     target = matches[0]
     x, y, z = target["xyz_m"]
     raw_distance = target["raw_distance_m"]
     if (not all(type(v) in (int, float) and math.isfinite(v) for v in (x, y, z, raw_distance))
             or z <= 0 or raw_distance <= 0):
         return View(stamp, True)
-    return View(stamp, True, min(math.hypot(x, y, z), raw_distance), math.degrees(math.atan2(x, z)))
+    return View(stamp, True, min(math.hypot(x, y, z), raw_distance), math.degrees(math.atan2(x, z)),
+                car_status=record.get("car_status"))
 
 
 def bridge_view(view, record, locked_id, tag_id):
@@ -172,10 +179,26 @@ def bridge_view(view, record, locked_id, tag_id):
     return View(view.timestamp, True, angle_deg=angle, bridge_tag_at=stamp, bridge_until=until)
 
 
+def fused_car_frame(packet, config):
+    """同一次本机 HTTP 响应提供车框和融合结果，二者必须来自同一采集时刻。"""
+    from fightcar.car_approach_test import parse_frame
+    if not isinstance(packet, dict) or not isinstance(packet.get("block_frame"), dict):
+        raise ValueError("缺少融合帧，请以 --block-fusion 启动相机")
+    record = packet["block_frame"]
+    stamp = record["timestamp_s"]
+    if (type(stamp) not in (int, float) or stamp != packet.get("timestamp_s")
+            or packet.get("ok") is not True or not isinstance(packet.get("targets"), list)):
+        raise ValueError("车框与融合帧不同步或相机不可用")
+    # 板端同一个单调时钟。保留采集时间，不能用 HTTP 接收时间刷新旧帧。
+    frame = parse_frame(packet, config, time.monotonic())
+    return record, replace(frame, timestamp=stamp)
+
+
 class TargetReader:
     """后台读取板端回环接口，控制循环只读取最近一次观测。"""
 
-    def __init__(self, port, tag_id, *, neutral_tag_id=None, selector=None, yolo_bridge=False, trace=None):
+    def __init__(self, port, tag_id, *, neutral_tag_id=None, selector=None, yolo_bridge=False, trace=None, car_config=None):
+        self.car_config = car_config
         self.yolo_bridge = yolo_bridge
         self.port, self.tag_id = port, tag_id
         self.neutral_tag_id = neutral_tag_id
@@ -187,12 +210,21 @@ class TargetReader:
 
     def poll(self):
         while not self.stopping.is_set():
+            poll_s = 0.05
             client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=0.20)
             try:
-                client.request("GET", "/api/block-targets" if self.yolo_bridge else "/api/targets")
+                path = "/api/block-targets" if self.yolo_bridge else "/api/targets"
+                client.request("GET", "/api/detections" if self.car_config else path)
                 response = client.getresponse()
                 if response.status == 200:
                     record = json.loads(response.read(65536))
+                    car_frame = None
+                    if self.car_config:
+                        record, car_frame = fused_car_frame(record, self.car_config)
+                        # 临近帧龄上限时更快取下一帧，不延长旧帧有效期。
+                        age = time.monotonic() - car_frame.timestamp
+                        remaining = self.car_config["vision"]["max_age_s"] - age
+                        poll_s = min(poll_s, max(.015, remaining / 3))
                     if self.trace is not None:
                         self.trace.event("vision_frame", expected_tag_id=self.tag_id,
                                          neutral_tag_id=self.neutral_tag_id, frame=record)
@@ -204,6 +236,8 @@ class TargetReader:
                     if (self.yolo_bridge and self.selector is not None
                             and type(bridge_tag_id) is int and bridge_tag_id in (self.tag_id, self.neutral_tag_id)):
                         view = bridge_view(view, record, self.selector.locked_id, bridge_tag_id)
+                    if car_frame is not None and view is not None:
+                        view = replace(view, car_frame=car_frame)
                     self.view = view
                 else:
                     self.view = None
@@ -215,7 +249,7 @@ class TargetReader:
                     self.trace.event("vision_error", error=repr(error))
             finally:
                 client.close()
-            self.stopping.wait(0.05)
+            self.stopping.wait(poll_s)
 
     def __enter__(self):
         self.worker.start()

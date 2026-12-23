@@ -2,7 +2,7 @@
   "target_tag_id": 0,
   "confirm_frames": 2,
   "hold_s": 0.6,
-  "max_frame_age_s": 0.45,
+  "max_frame_age_s": 0.50,
   "max_step_gap_s": 0.30,
   "tag_coverage": 0.85,
   "min_iou": 0.55,

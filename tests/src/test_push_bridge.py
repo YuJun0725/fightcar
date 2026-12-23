@@ -90,6 +90,9 @@ class BridgeTests(unittest.TestCase):
                     record = self.vision.detect(frame, detections, stamp)
                 view = approach.parse_view(record, 0)
                 self.assertEqual(view.car_only_angle_deg, expected)
+                self.assertEqual(view.car_status, ("single", "multiple", "block_or_tag", "block_or_tag", "empty")[index])
+                self.assertEqual(record["car_count"], sum(t["class_name"] == "car" for t in detections))
+                self.assertEqual(record["block_box_count"], sum(t["class_name"] == "block" for t in detections))
                 self.assertIsNone(view.distance_m)
 
     def test_reacquire_true_tag_and_no_distance_on_bridge(self):

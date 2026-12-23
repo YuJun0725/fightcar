@@ -44,10 +44,18 @@ class BlockBridge:
                        raw_distance_m=math.hypot(*p.raw_position_m))
                   for p in result.positions if p.kind == 'block']
         # 前置相机的单对手场景。未测出距离的标签和 YOLO 块框也算看到了块。
-        car_angle = self.bearing_deg(cars[0]) if len(cars) == 1 and not (boxes or tags or blocks) else None
+        # 保留原始观测类别，避免选块器过滤标签后把目标冲突当成空帧。
+        if boxes or tags or blocks:
+            car_status = "block_or_tag"
+        elif len(cars) > 1:
+            car_status = "multiple"
+        else:
+            car_status = "single" if cars else "empty"
+        car_angle = self.bearing_deg(cars[0]) if car_status == "single" else None
         record = dict(state='live', timestamp_s=stamp, pose_status='ready', center_geometry=True,
                       bridge_id=self.fusion.cfg['target_tag_id'],
-                      tags=tags, blocks=blocks, warnings=result.warnings, car_only_angle_deg=car_angle)
+                      tags=tags, blocks=blocks, warnings=result.warnings, car_only_angle_deg=car_angle,
+                      car_status=car_status, car_count=len(cars), block_box_count=len(boxes))
         self.bind(record, boxes, w, time.monotonic())
         return record
 
