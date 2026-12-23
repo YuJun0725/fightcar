@@ -11,16 +11,29 @@ import time
 from fightcar.behaviors.approach_car import CarApproach, CarFrame, STOP
 
 
-def load_config(path):
+def load_config(path, speed=None, steer_gain=None, *, max_forward_speed=512):
     cfg = json.loads(path.read_text(encoding='utf-8-sig'))
+    motion = cfg['motion']
+    # 旧配置共用一个增益，命令行覆盖前保留原地对准的设置。
+    motion.setdefault('align_steer_gain', motion['steer_gain'])
+    if steer_gain is not None:
+        if type(steer_gain) not in (int, float) or not 1 <= steer_gain <= 4000:
+            raise ValueError('--steer-gain 须在 1～4000 之间')
+        motion['steer_gain'] = steer_gain
+    if speed is not None:
+        if type(speed) is not int or not 350 <= speed <= max_forward_speed:
+            raise ValueError(f'--speed 须为 350～{max_forward_speed} 的整数')
+        if speed < cfg['motion']['near_speed']:
+            raise ValueError('--speed 不能低于配置中的近距离速度')
+        cfg['motion']['forward_speed'] = speed
     cfg['arrival'].setdefault('max_error', .08)
     bounds = {
         'vision': {'port': (1, 65535), 'poll_s': (.01, 1), 'timeout_s': (.01, 2), 'max_age_s': (.05, 2)},
         'target': {'confidence': (.01, 1), 'min_area_fraction': (0, .5), 'confirm_frames': (2, 20),
                    'max_gap_s': (.05, 2), 'association_x': (.01, .5), 'association_y': (.01, .5),
                    'max_area_ratio': (1, 10), 'lost_timeout_s': (.05, 5)},
-        'motion': {'forward_speed': (350, 512), 'near_speed': (350, 512), 'turn_speed': (350, 512), 'min_wheel_speed': (350, 512),
-                   'steer_gain': (1, 4000), 'deadband': (0, .4), 'turn_only_error': (.01, .5), 'aim_x': (.1, .9)},
+        'motion': {'forward_speed': (350, max_forward_speed), 'near_speed': (350, 512), 'turn_speed': (350, 512), 'min_wheel_speed': (350, 512),
+                   'steer_gain': (1, 4000), 'align_steer_gain': (1, 4000), 'deadband': (0, .4), 'turn_only_error': (.01, .5), 'aim_x': (.1, .9)},
         'search': {'speed': (350, 512), 'turn_s': (.05, 2), 'pause_s': (.1, 3), 'settle_s': (.01, 1)},
         'arrival': {'slow_bottom': (.05, .95), 'stop_bottom': (.1, .98),
                     'max_error': (.01, .25), 'confirm_frames': (2, 20)},
@@ -162,11 +175,21 @@ def hardware(cfg, reader):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, default=Path('config/car_approach_test.json'))
+    parser.add_argument('--speed', type=int, help='直行靠近基准控制值 350～512，仅本次生效，不改搜索和转向参数')
+    parser.add_argument('--steer-gain', type=float, help='行进纠偏增益 1～4000，越小转弯越缓，不影响原地对准')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--hardware', action='store_true', help='真实轮控；本独立测试不读取光电或灰度')
     modes.add_argument('--observe', action='store_true', help='读取真实识别服务，只打印建议轮速，不打开硬件')
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config, args.speed, args.steer_gain)
+    except ValueError as error:
+        parser.error(str(error))
+    motion = cfg['motion']
+    print(f"直行基准 {motion['forward_speed']} · 行进纠偏增益 {motion['steer_gain']:g} · 近距 {motion['near_speed']} · 搜索 {cfg['search']['speed']} · 转向上限 {motion['turn_speed']}", flush=True)
+    if args.hardware:
+        print('独立跟车无防掉台保护，请仅在平地使用。', flush=True)
+
     def interrupted(*unused):
         raise KeyboardInterrupt
     for signum in (signal.SIGTERM, getattr(signal, 'SIGHUP', signal.SIGTERM)):

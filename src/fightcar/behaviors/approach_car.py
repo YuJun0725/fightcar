@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 
+from fightcar.control.safety import MAX_WHEEL_SPEED
 from fightcar.models import WheelCommand
 
 STOP = WheelCommand()
@@ -15,7 +16,8 @@ class CarFrame:
 
 
 class CarApproach:
-    def __init__(self, config):
+    def __init__(self, config, *, push_through=False):
+        self.push_through = push_through
         self.cfg = config
         self.phase = 'WAIT_VISION'
         self.reference = None
@@ -83,7 +85,37 @@ class CarApproach:
             return spin, False
         return STOP, True
 
-    def tick(self, frame, now, ready=True):
+    def _push_overlap(self, box, error):
+        """近距离车框覆盖车头轴线时直推。退出门槛略宽，避免在边界反复切换。"""
+        holding = self.phase == 'PUSH_CAR'
+        aim = self.cfg['motion']['aim_x']
+        min_bottom = self.cfg['arrival']['stop_bottom'] - (.05 if holding else 0)
+        margin = 0 if holding else .04
+        return (box[3] >= min_bottom and abs(error) <= (.22 if holding else .20)
+                and box[0]+margin <= aim <= box[2]-margin)
+
+    def _approach_wheels(self, bottom, magnitude, turn):
+        m = self.cfg['motion']
+        speed, sign, minimum = m['forward_speed'], m['forward_sign'], m['min_wheel_speed']
+        trim = turn * m['turn_sign'] * sign
+        if self.push_through and not m.get('legacy_car_speed', False):
+            # 两轮分别限幅，内轮到下限时不再抬高整车的基准速度。
+            left = max(minimum, min(MAX_WHEEL_SPEED, speed + trim))
+            right = max(minimum, min(MAX_WHEEL_SPEED, speed - trim))
+            return WheelCommand(sign * left, sign * right)
+
+        # 独立测试和旧版比赛跟车保留原有距离减速、转弯减速和整车补偿。
+        a = self.cfg['arrival']
+        fraction = max(0, min(1, (bottom-a['slow_bottom'])/(a['stop_bottom']-a['slow_bottom'])))
+        speed = round(speed + (m['near_speed']-speed)*fraction)
+        slowdown = .6 * max(0, magnitude-m['deadband']) / (m['turn_only_error']-m['deadband'])
+        trim = math.copysign(min(abs(trim), (MAX_WHEEL_SPEED-minimum)/2), trim)
+        speed = max(round(speed*(1-slowdown)), minimum + abs(trim))
+        left, right = speed + trim, speed - trim
+        scale = max(1.0, left/MAX_WHEEL_SPEED, right/MAX_WHEEL_SPEED)
+        return WheelCommand(round(sign*left/scale), round(sign*right/scale))
+
+    def tick(self, frame, now, ready=True, *, force_pivot=False):
         if self.phase == 'ARRIVED':
             return STOP
         if frame is None or not 0 <= now-frame.timestamp <= self.cfg['vision']['max_age_s']:
@@ -142,35 +174,30 @@ class CarApproach:
         if self.hits < self.cfg['target']['confirm_frames']:
             self.phase, self.command = 'CONFIRM', STOP
             self.detail += ' · 目标确认 {}/{}'.format(self.hits, self.cfg['target']['confirm_frames'])
-        elif near and aligned:
+        elif self.push_through and not force_pivot and self._push_overlap(candidate, error):
+            self.near_align = False
+            speed = m['forward_sign'] * m.get('car_push_speed', m['near_speed'])
+            self.phase, self.command = 'PUSH_CAR', WheelCommand(speed, speed)
+        elif near and aligned and not self.push_through:
             self.arrival_hits += 1
             self.phase = 'ARRIVED' if self.arrival_hits >= a['confirm_frames'] else 'ARRIVAL_CONFIRM'
             self.detail += ' · 到位确认 {}/{}'.format(self.arrival_hits, a['confirm_frames'])
             self.command = STOP
         else:
             self.arrival_hits = 0
-            fraction = max(0, min(1, (bottom-a['slow_bottom'])/(a['stop_bottom']-a['slow_bottom'])))
-            speed = round(m['forward_speed']+(m['near_speed']-m['forward_speed'])*fraction)
             magnitude = abs(error)
+            pivot = force_pivot or self.near_align or magnitude >= m['turn_only_error']
+            gain = m.get('align_steer_gain', m['steer_gain']) if pivot else m['steer_gain']
             turn = 0 if magnitude <= m['deadband'] else round(math.copysign(
-                min(m['turn_speed'], m['steer_gain']*(magnitude-m['deadband'])), error))
-            if self.near_align or magnitude >= m['turn_only_error']:
-                speed = 0
-                turn = math.copysign(max(m['min_wheel_speed'], abs(turn)), error)
+                min(m['turn_speed'], gain*(magnitude-m['deadband'])), error))
+            if pivot:
+                spin = round(math.copysign(max(m['min_wheel_speed'], abs(turn)), error)) * m['turn_sign']
+                self.command = WheelCommand(spin, -spin)
                 self.phase = 'NEAR_ALIGN' if self.near_align else 'ALIGN'
                 if self.near_align:
                     self.detail += ' · 近距离原地对准'
             else:
-                speed = max(m['min_wheel_speed'], round(speed*(1-.6*max(0, magnitude-m['deadband'])/(m['turn_only_error']-m['deadband']))))
-                # Differential correction is not itself a wheel speed. Keep the
-                # inner wheel above its measured starting threshold as well.
-                turn = math.copysign(min(abs(turn), (1023-m['min_wheel_speed'])/2), turn) if turn else 0
-                speed = max(speed, m['min_wheel_speed']+abs(turn))
                 self.phase = 'APPROACH'
-            speed *= m['forward_sign']
-            turn *= m['turn_sign']
-            left, right = speed+turn, speed-turn
-            scale = max(1.0, abs(left)/1023, abs(right)/1023)
-            self.command = WheelCommand(round(left/scale), round(right/scale))
+                self.command = self._approach_wheels(bottom, magnitude, turn)
         self.previous = self.command
         return self.command

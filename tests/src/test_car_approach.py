@@ -33,6 +33,40 @@ class ApproachTests(unittest.TestCase):
         self.assertEqual(wheels.left, motion['forward_sign'] * motion['forward_speed'])
         self.assertEqual(wheels.right, wheels.left)
 
+    def test_forward_speed_override_is_temporary(self):
+        path = ROOT/'config/car_approach_test.json'
+        original = load_config(path)
+        for speed in (350, 450, 512):
+            cfg = load_config(path, speed=speed)
+            self.assertEqual(cfg['motion'], dict(original['motion'], forward_speed=speed))
+            self.assertEqual(cfg['search'], original['search'])
+            cfg['search']['mode'] = 'continuous'
+            self.control = CarApproach(cfg)
+            wheels = self.lock()
+            self.assertEqual((wheels.left, wheels.right), (-speed, -speed))
+        self.assertEqual(load_config(path), original)
+        for invalid in (349, 513, 450.5):
+            with self.assertRaisesRegex(ValueError, '--speed'):
+                load_config(path, speed=invalid)
+
+    def test_steer_gain_only_changes_moving_correction(self):
+        path = ROOT/'config/car_approach_test.json'
+        def command(x, gain=None, bottom=.4):
+            cfg = load_config(path, speed=450, steer_gain=gain)
+            cfg['search']['mode'] = 'continuous'
+            control = CarApproach(cfg)
+            control.tick(self.frame(1, 0, x, bottom), 0)
+            return control.tick(self.frame(2, .1, x, bottom), .1)
+        for x in (.35, .65):
+            for gain, difference in ((None, 132), (450, 100), (900, 198)):
+                wheels = command(x, gain)
+                self.assertEqual(abs(wheels.left-wheels.right), difference)
+        for x, bottom in ((.5, .4), (.1, .4), (.9, .4), (.65, .8)):
+            self.assertEqual(command(x, 4000, bottom), command(x, 1, bottom))
+        for invalid in (0, 4001, float('nan')):
+            with self.assertRaisesRegex(ValueError, '--steer-gain'):
+                load_config(path, steer_gain=invalid)
+
     def test_no_target_search_only_with_fresh_vision(self):
         wheels = self.control.tick(self.frame(1, 0, boxes=[]), 0)
         self.assertLess(wheels.left, 0)

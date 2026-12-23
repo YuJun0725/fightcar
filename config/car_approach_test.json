@@ -1,7 +1,7 @@
 {
   "vision": {"host": "127.0.0.1", "port": 8085, "poll_s": 0.05, "timeout_s": 0.2, "max_age_s": 0.5},
   "target": {"class_id": 0, "confidence": 0.45, "min_area_fraction": 0.002, "confirm_frames": 2, "max_gap_s": 0.5, "association_x": 0.18, "association_y": 0.20, "max_area_ratio": 3.0, "lost_timeout_s": 0.5},
-  "motion": {"forward_speed": 400, "near_speed": 350, "turn_speed": 400, "min_wheel_speed": 350, "steer_gain": 900.0, "deadband": 0.04, "turn_only_error": 0.25, "aim_x": 0.5, "forward_sign": -1, "turn_sign": -1},
+  "motion": {"forward_speed": 400, "near_speed": 350, "turn_speed": 400, "min_wheel_speed": 350, "steer_gain": 600.0, "align_steer_gain": 900.0, "deadband": 0.04, "turn_only_error": 0.25, "aim_x": 0.5, "forward_sign": -1, "turn_sign": -1},
   "search": {"mode": "step", "speed": 350, "direction": -1, "turn_s": 0.2, "pause_s": 0.5, "settle_s": 0.15},
   "arrival": {"slow_bottom": 0.50, "stop_bottom": 0.75, "max_error": 0.08, "confirm_frames": 2},
   "drive": {"left_id": 1, "right_id": 2, "reverse": true, "refresh_s": 0.1},
