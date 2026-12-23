@@ -34,5 +34,11 @@
   "front_recovery_timeout_s": 3.0,
   "front_clear_s": 0.1,
   "rear_confirm_ms": 50,
+  "car_frame_wait_s": 0.5,
+  "guard_front_confirm_ms": 30,
+  "guard_backoff_s": 0.20,
+  "guard_min_wait_s": 0.5,
+  "guard_confirm_frames": 2,
+  "guard_wait_s": 3.0,
   "patrol_frame_wait_s": 1.5
 }

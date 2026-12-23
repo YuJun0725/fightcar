@@ -24,13 +24,36 @@ from fightcar.target_selection import LockedTargetSelector, StationaryReader
 from fightcar.push_cycles import configure_cycles, run_cycles, simulate_cycles, run_with_research
 
 
+MAX_SMOOTH_SPEED = 800
+SMOOTH_NEAR_ERROR = 0.12
+
+
+def load_smooth_car_config(path, speed, steer_gain=None, car_push_speed=None, *, legacy=False, legacy_align=False):
+    from fightcar.car_approach_test import load_config as load_car_config
+    cfg = load_car_config(path, speed=speed, steer_gain=steer_gain, max_forward_speed=MAX_SMOOTH_SPEED)
+    # 搜索由比赛状态机负责。推车速度只在车框覆盖车头、进入 PUSH_CAR 时使用。
+    cfg["search"]["mode"] = "continuous"
+    car = cfg["motion"]
+    if car_push_speed is None:
+        car_push_speed = car["near_speed"]
+    minimum = car["min_wheel_speed"]
+    if type(car_push_speed) is not int or not minimum <= car_push_speed <= MAX_SMOOTH_SPEED:
+        raise ValueError(f"--car-push-speed 须为 {minimum}～{MAX_SMOOTH_SPEED} 的整数")
+    if not legacy_align:
+        cfg["arrival"]["max_error"] = SMOOTH_NEAR_ERROR
+    car.update(car_push_speed=car_push_speed, legacy_car_speed=legacy, predictive_align=not legacy_align)
+    return cfg
+
+
 def add_block_id_args(parser):
     parser.add_argument("--enemy-tag-id", type=int, help="敌方能量块 AprilTag ID，0～586，默认使用靠近配置")
     parser.add_argument("--neutral-tag-id", type=int, help="中立能量块 AprilTag ID，0～586")
 
 
-def load_motion_config(path, *, speed=None, enemy_tag_id=None, neutral_tag_id=None):
-    motion = approach.load_config(path, speed_override=speed, target_tag_id=enemy_tag_id)
+def load_motion_config(path, *, speed=None, enemy_tag_id=None, neutral_tag_id=None, smooth_car=False):
+    limit = MAX_SMOOTH_SPEED if smooth_car else approach.MAX_APPROACH_SPEED
+    motion = approach.load_config(path, speed_override=speed, target_tag_id=enemy_tag_id,
+                                  max_forward_speed=limit)
     if neutral_tag_id is not None and (type(neutral_tag_id) is not int or not 0 <= neutral_tag_id <= 586):
         raise ValueError("中立能量块 AprilTag ID 须为 0～586 的整数")
     if neutral_tag_id == motion["target_tag_id"]:
@@ -45,6 +68,12 @@ def load_config(path, *, speed=None, distance_cm=None, match_protection=False):
     configure_cycles(cfg)
     configure_patrol(cfg)
     cfg.setdefault("target_select_frames", 3)
+    cfg.setdefault("car_frame_wait_s", 0.5)
+    cfg.setdefault("guard_front_confirm_ms", 30)
+    cfg.setdefault("guard_backoff_s", 0.20)
+    cfg.setdefault("guard_min_wait_s", 0.5)
+    cfg.setdefault("guard_confirm_frames", 2)
+    cfg.setdefault("guard_wait_s", 3.0)
     cfg.setdefault("lost_forward_s", 0.0)
     cfg.setdefault("edge_pause_s", 2.0)
     cfg.setdefault("match_push_distance_m", .4)
@@ -61,15 +90,19 @@ def load_config(path, *, speed=None, distance_cm=None, match_protection=False):
         else:
             cfg["push_start_distance_m"] = distance_cm / 100
     for key, low, high in (("push_speed", 1, 512), ("backoff_speed", 1, 512),
-                            ("push_confirm_frames", 1, 10)):
+                            ("push_confirm_frames", 1, 10), ("guard_confirm_frames", 2, 10)):
         if type(cfg[key]) is not int or not low <= cfg[key] <= high:
             raise ValueError(f"{key} 须为 {low}～{high} 的整数")
     for key, low, high in (("push_start_distance_m", .10, 1.), ("match_push_distance_m", .10, 1.),
                             ("match_push_centered_distance_m", .10, 1.), ("push_timeout_s", .1, 60.),
+                            ("guard_front_confirm_ms", 1, 100), ("guard_min_wait_s", .1, 15.),
+                            ("car_frame_wait_s", 0., 2.), ("guard_backoff_s", .05, 1.), ("guard_wait_s", .1, 15.),
                             ("handoff_timeout_s", .3, 5.), ("backoff_s", 0., 2.), ("lost_forward_s", 0., 2.), ("edge_pause_s", 0., 10.)):
         value = cfg[key]
         if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
             raise ValueError(f"{key} 须在 {low}～{high} 之间")
+    if cfg["guard_min_wait_s"] > cfg["guard_wait_s"]:
+        raise ValueError("守边最短等待时间不能超过最长等待时间")
     photo = cfg["front_photo"]
     for key in ("left_io", "right_io"):
         if type(photo[key]) is not int or not 0 <= photo[key] <= 7:
@@ -256,7 +289,14 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("config/push_test.json"))
     parser.add_argument("--approach-config", type=Path, default=Path("config/approach_test.json"))
     parser.add_argument("--edge-config", type=Path, default=Path("config/edge_stop.json"))
-    parser.add_argument("--speed", type=int, help="靠近速度，比赛模式也用于直推")
+    parser.add_argument("--speed", type=int, help=f"靠近速度，比赛模式也用于直推，--smooth-car 允许 350～{MAX_SMOOTH_SPEED}")
+    parser.add_argument("--smooth-car", action="store_true", help="比赛跟车使用独立车框连续纠偏，近处继续推车")
+    parser.add_argument("--steer-gain", type=float, help="仅 --smooth-car 行进纠偏，默认使用独立跟车配置")
+    parser.add_argument("--legacy-car-align", action="store_true", help="恢复原近距对准容差并关闭提前停转")
+    car_speed = parser.add_mutually_exclusive_group()
+    car_speed.add_argument("--car-push-speed", type=int,
+                           help=f"连续跟车近距直推控制值 350～{MAX_SMOOTH_SPEED}，默认沿用 near_speed")
+    car_speed.add_argument("--legacy-car-speed", action="store_true", help="恢复连续跟车的旧版自动减速和轮速补偿")
     parser.add_argument("--push-speed", type=int, help="独立试推使用的直推速度，1～512")
     parser.add_argument("--push-distance-cm", type=float, help="覆盖直推距离，比赛模式两档都使用该值（厘米）")
     parser.add_argument("--vision-port", type=int)
@@ -272,6 +312,11 @@ def main():
     parser.add_argument("--measure", action="store_true", help="只读前方光电，不启动电机")
     add_block_id_args(parser)
     args = parser.parse_args()
+    if args.smooth_car and not (args.match_protection and args.yolo_bridge):
+        parser.error("--smooth-car 需要 --match-protection 和 --yolo-bridge")
+    if not args.smooth_car and (args.steer_gain is not None or args.car_push_speed is not None
+                                or args.legacy_car_speed or args.legacy_car_align):
+        parser.error("--steer-gain、--car-push-speed、--legacy-car-speed 或 --legacy-car-align 需要 --smooth-car")
     if args.vision_only and (args.platform_guard or args.measure or args.match_protection):
         parser.error("--vision-only 与传感器测量、台面保护和比赛保护互斥")
     if args.push_s is not None and not args.vision_only:
@@ -324,8 +369,18 @@ def run_push(args, trace, *, log_output=False):
         if args.rounds is not None:
             cfg["cycle_round_limit"] = args.rounds
             configure_cycles(cfg)
-        motion = load_motion_config(args.approach_config, speed=args.speed,
+        motion = load_motion_config(args.approach_config, speed=args.speed, smooth_car=args.smooth_car,
                                     enemy_tag_id=args.enemy_tag_id, neutral_tag_id=args.neutral_tag_id)
+        car_config = None
+        if args.smooth_car:
+            car_config = load_smooth_car_config(Path("config/car_approach_test.json"), motion["forward_speed"],
+                                                args.steer_gain, args.car_push_speed, legacy=args.legacy_car_speed,
+                                                legacy_align=args.legacy_car_align)
+            car = car_config["motion"]
+            mode = "旧版减速" if args.legacy_car_speed else "独立调速"
+            log(f"连续跟车 · {mode} · 靠近 {car['forward_speed']} · 行进纠偏 {car['steer_gain']:g} · 近距推车 {car['car_push_speed']}")
+            prediction = "开启" if car["predictive_align"] else "关闭"
+            log(f"近距纠偏容差 ±{car_config['arrival']['max_error']:.0%} · 提前停转{prediction}")
         if args.yolo_bridge:
             options = json.loads(Path("config/block_bridge.json").read_text(encoding="utf-8-sig"))
             bridge_tag_id = options["target_tag_id"]
@@ -337,8 +392,11 @@ def run_push(args, trace, *, log_output=False):
                           bridge_hold_s=options["hold_s"])
             if args.hardware and not args.measure:
                 from urllib.request import urlopen
-                with urlopen(f"http://127.0.0.1:{args.vision_port}/api/block-targets", timeout=2) as response:
+                endpoint = "detections" if car_config else "block-targets"
+                with urlopen(f"http://127.0.0.1:{args.vision_port}/api/{endpoint}", timeout=2) as response:
                     initial = json.load(response)
+                if car_config:
+                    initial, _ = approach.fused_car_frame(initial, car_config)
                 if (initial.get("state") != "live" or initial.get("bridge_id") != bridge_tag_id
                         or not 0 <= time.monotonic()-initial["timestamp_s"] <= .5):
                     raise RuntimeError("请检查融合预览的目标ID和新鲜画面")
@@ -347,6 +405,9 @@ def run_push(args, trace, *, log_output=False):
                 else:
                     print("YOLO短时续跟已启用，推行前仍需真实Tag复核", flush=True)
         edge = load_edge_config(args.edge_config, backward=args.match_protection)
+        if car_config and any(car_config["drive"][key] != edge["drive"][key]
+                              for key in ("left_id", "right_id", "reverse")):
+            raise ValueError("独立跟车和比赛底盘方向或驱动器 ID 不一致")
         front = cfg["front_photo"]
         if not args.vision_only and not args.match_protection:
             print("前触边恢复：后方两路确认台内才分段后退，停车后检查前方")
@@ -397,7 +458,8 @@ def run_push(args, trace, *, log_output=False):
                                                     not_before=after, log=log)
                     return StationaryReader(approach.TargetReader(args.vision_port, motion["target_tag_id"],
                                                                    neutral_tag_id=motion["neutral_tag_id"],
-                                                                   selector=selector, yolo_bridge=args.yolo_bridge, trace=trace),
+                                                                   selector=selector, yolo_bridge=args.yolo_bridge, trace=trace,
+                                                                   car_config=car_config),
                                             settle_s=approach.SETTLE_S, max_age_s=age,
                                             enabled=motion.get("search_mode", "step") == "step")
                 if args.match_protection:
@@ -415,8 +477,10 @@ def run_push(args, trace, *, log_output=False):
                     with drive_output(up, edge) as apply, reader_factory(clock(), ()) as reader:
                         if trace is not None:
                             apply = trace_wheels(apply, trace)
-                        task = PushTask(cfg, motion, reader, apply, clock, log=log, trace=trace)
-                        protection = dict(edge, speed=cfg["backoff_speed"])
+                        task = PushTask(cfg, motion, reader, apply, clock, log=log, trace=trace,
+                                        car_config=car_config)
+                        protection = dict(edge, speed=cfg["backoff_speed"], guard_backoff_s=cfg["guard_backoff_s"],
+                                          guard_front_confirm_ms=cfg["guard_front_confirm_ms"])
                         completed, reason = run_platform(up, protection, apply, task, limit=limit,
                                                          clock=clock, log=log, trace=trace)
                     if completed is None:

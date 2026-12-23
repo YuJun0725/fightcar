@@ -88,9 +88,13 @@ class EdgeRecoveryController:
     每轮恢复结束后等待零速和新采样，再决定继续退让或保持停车，直到上层复位。
     """
 
-    def __init__(self, cfg, apply, *, clock=time.monotonic, log=print):
+    def __init__(self, cfg, apply, *, clock=time.monotonic, log=print, confirm_front=False):
         self._apply, self._clock, self._log = apply, clock, log
         self._speed = cfg["speed"]
+        self._guard_backoff_s = cfg.get("guard_backoff_s", .20)
+        self._guard_front = False
+        self._confirm_front = confirm_front
+        self._front_confirm_s = cfg.get("guard_front_confirm_ms", 30) / 1000.0
         self._adc_channels = cfg["front_adc"], cfg["rear_adc"]
         rear = cfg["rear_photo"]
         self._labels = (
@@ -137,8 +141,9 @@ class EdgeRecoveryController:
             self._begin_stop("waiting_for_sample", "")
         return self.status
 
-    def update(self, sample, *, searching=False):
+    def update(self, sample, *, searching=False, guard_front=False):
         """每次输入最多推进一条底盘指令，命中触边时当轮即接管。"""
+        self._guard_front = guard_front
         if self._phase == "stopping":
             self._advance_stop()
         elif self._phase != "stopped":
@@ -178,6 +183,17 @@ class EdgeRecoveryController:
 
         if self._phase == "waiting_for_sample":
             self._phase = "monitoring"
+        # 比赛任务及恢复转向共用前触边复核，守边短退仍只用于跟车和守边。
+        # 后退制动期间继续立即检查后光电，不能被原有的前触边反复打断。
+        if self._phase == "confirming_front" or (
+                (self._confirm_front or self._guard_front)
+                and self._phase in ("monitoring", "rechecking", "search_turning", "turn_pending", "turning")
+                and edge_side(sample) == "front"):
+            if not self._confirm_front_edge(sample):
+                return
+            if edge_side(sample) is not None:
+                self._check_edge(sample, searching=searching, recovering=self._phase == "rechecking")
+                return
         if self._phase == "monitoring":
             self._check_edge(sample, searching=searching)
         elif self._phase == "rechecking":
@@ -192,6 +208,60 @@ class EdgeRecoveryController:
                 self._advance_motion(sample)
         else:
             self._advance_motion(sample)
+
+    def _confirm_front_edge(self, sample):
+        """首帧只停车。零速发完后用新采样确认，短跳变不触发任务切换。"""
+        stamp = sample.timestamp
+        if self._phase != "confirming_front":
+            self._before_confirm = self._phase
+            self._phase = "confirming_front"
+            self._reason = f"前光电{sample.front}停车复核，要求连续{self._front_confirm_s*1000:g} ms"
+            self._confirm_since = [None, None]
+            self._confirm_last = stamp
+            self._zero_sent_at = None
+            self._stop_deadline = self._clock() + STOP_TIMEOUT_S
+            self._log(self._reason)
+
+        # 左右独立；灰度条件中断、换侧、采样断档均不可累计。
+        side = edge_side(sample)
+        if stamp - self._confirm_last > 2.5 * EDGE_POLL_S:
+            self._confirm_since = [None, None]
+        self._confirm_last = stamp
+        for i, level in enumerate(sample.front):
+            if side != "front" or level != EDGE_LEVEL:
+                self._confirm_since[i] = None
+            elif self._confirm_since[i] is None:
+                self._confirm_since[i] = stamp
+
+        if self._zero_sent_at is None:
+            if self._apply(STOP):
+                self._zero_sent_at = self._clock()
+            elif self._clock() >= self._stop_deadline:
+                raise TimeoutError("前触边复核时停车指令超时")
+            return False
+        if stamp <= self._zero_sent_at:
+            return False
+
+        if side == "front":
+            if sample.rear != ON_PLATFORM:
+                return False
+            channel = next((i for i, since in enumerate(self._confirm_since)
+                            if since is not None and stamp - since + 1e-9 >= self._front_confirm_s), None)
+            if channel is None:
+                return False
+            elapsed = stamp - self._confirm_since[channel]
+            self._log(f"前触边确认 · IO{FRONT_CHANNELS[channel]}持续{elapsed*1000:.0f} ms")
+        elif side is None:
+            if sample.front != ON_PLATFORM or sample.rear != ON_PLATFORM:
+                return False
+            self._log("前触边未确认 · 光电已恢复，不后退，继续原任务")
+            # 已经开始的旋转沿用原截止时间；尚未发完的旋转重新计算发送超时。
+            if self._motion is not None and self._motion.until is None:
+                self._motion.requested_at = self._clock()
+        # 后端或两端触边交还原保护逻辑。只有确认后才更新触边历史。
+        self._phase = self._before_confirm
+        self._reason = ""
+        return True
 
     def _check_edge(self, sample, *, searching, recovering=False):
         side = edge_side(sample)
@@ -241,6 +311,11 @@ class EdgeRecoveryController:
         self._stopped_levels = sample.front if front_edge else sample.rear
         label = self._labels[0 if front_edge else 1]
         self._log(f"{self._hit_reason} · {self._brake_result} · 停车后{label}={self._stopped_levels}")
+        if self._guard_front and front_edge:
+            # 反向制动后再留出少量距离；后方光电异常由 _advance_motion 立即拦停。
+            self._start_motion("guard_retreat", self._retreat_wheels(), self._guard_backoff_s,
+                               "守边短退", sample)
+            return
         if self._stopped_levels == ON_PLATFORM:
             self._phase = "rechecking"
             self._reason = f"{self._hit_reason} · 停车后触边解除"
@@ -296,6 +371,8 @@ class EdgeRecoveryController:
         if self._phase == "braking":
             self._brake_result = "急停止车指令已发完"
             self._begin_stop("checking", self._hit_reason)
+        elif self._phase == "guard_retreat":
+            self._begin_stop("rechecking", "守边短退结束，不转向，复核前后光电")
         elif self._phase == "turning":
             reason = f"{self._hit_reason} · 恢复{self._retreat_action()}和{self._motion.action}完成"
             self._begin_stop("rechecking", reason)

@@ -41,6 +41,10 @@ PACKAGE_NAMES = {
 }
 PACKAGE_NAMES['push_bridge'] = PACKAGE_NAMES['push_test'] + (
     'fightcar/follow_log.py', 'fightcar/vision/requirements_car.txt',
+    'fightcar/behaviors/__init__.py', 'fightcar/behaviors/approach_car.py',
+    'fightcar/car_approach_test.py', 'config/car_approach_test.json',
+    'fightcar/match_log.py', 'fightcar/match_push.py', 'fightcar/match_platform.py',
+    'fightcar/edge_detection_and_recovery.py', 'board/drop_detection_and_recovery.py',
     'fightcar/vision/__init__.py', 'fightcar/vision/apriltag.py', 'fightcar/vision/config.py',
     'fightcar/vision/instances.py', 'fightcar/vision/pipeline.py', 'fightcar/vision/postprocess.py',
     'fightcar/vision/preprocessing.py', 'fightcar/vision/car_detector.py', 'fightcar/vision/car_preview.py',

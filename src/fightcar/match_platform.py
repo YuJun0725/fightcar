@@ -30,7 +30,7 @@ class PlatformPosition:
         self.drop = PlatformState(trace=trace)
         self.next_drop_sample = now
 
-    def update(self, sample, now, *, searching=False):
+    def update(self, sample, now, *, searching=False, guard_front=False):
         # 掉台检测独立计时，触边恢复期间也继续采样，并可打断恢复。
         if now >= self.next_drop_sample:
             self.next_drop_sample = now + SAMPLE_INTERVAL_S
@@ -40,8 +40,8 @@ class PlatformPosition:
                 self.recovery.stop()
                 return self.recovery.status
 
-        status = self.recovery.update(sample, searching=searching)
-        if status.owns_drive:
+        status = self.recovery.update(sample, searching=searching, guard_front=guard_front)
+        if status.owns_drive and status.phase != "confirming_front":
             self.state = Position.EDGE
             if status.phase == "stopped" and sample.front == sample.rear == ON_PLATFORM:
                 self.recovery.reset()
@@ -71,8 +71,8 @@ def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
             wheels = WheelCommand(-wheels.left, -wheels.right)
         return apply(wheels, **options)
 
-    position = PlatformPosition(EdgeRecoveryController(config, apply_protection, clock=clock, log=log),
-                                clock(), trace=trace)
+    recovery = EdgeRecoveryController(config, apply_protection, clock=clock, log=log, confirm_front=True)
+    position = PlatformPosition(recovery, clock(), trace=trace)
     interrupted_side = None
     finished, excluded = 0, set()
     try:
@@ -87,7 +87,9 @@ def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
 
             previous = position.state
             drop_checked = sampled_at >= position.next_drop_sample
-            status = position.update(sample, sampled_at, searching=task.phase is PushPhase.SEARCH)
+            guarding = task.phase in (PushPhase.TRACK_CAR, PushPhase.GUARD_EDGE)
+            status = position.update(sample, sampled_at, searching=task.phase is PushPhase.SEARCH,
+                                     guard_front=guarding)
             if trace is not None:
                 trace.event("platform_sample", sample_started_at_s=cycle, sample_at_s=sampled_at,
                             adc=dict(zip((front_adc, rear_adc), gray)), io=dict(zip(channels, photos)),
@@ -101,15 +103,20 @@ def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
                 log(f"位置 · {position.state.value} · {position.drop.drop_reason}")
                 return None, f"确认掉台 · {position.drop.drop_reason}"
 
-            if position.state is Position.EDGE:
+            if status.phase == "confirming_front":
+                # 复核独占底盘，短跳变不切换任务、不计推块完成。
+                pass
+            elif position.state is Position.EDGE:
                 if previous is Position.ON_PLATFORM:
                     interrupted_side = status.side
                     task.suspend(sampled_at)
                     log(f"位置 · 触边 · 暂停推块步骤「{task.phase.value}」 · {status.reason}")
             elif previous is Position.EDGE:
                 log("位置 · 台上 · 恢复结束")
-                if task.phase is PushPhase.TRACK_CAR:
-                    task.restart(excluded, "跟踪敌方小车时触边，恢复后重新搜块")
+                if guarding and interrupted_side == status.side == "front":
+                    task.guard_edge(excluded, clock())
+                elif guarding:
+                    task.restart(excluded, "跟车或守边时后方或两端触边，恢复后重新搜块")
                 elif interrupted_side == "front" and task.phase is PushPhase.PUSH:
                     if task.has_pushed:
                         finished += 1
