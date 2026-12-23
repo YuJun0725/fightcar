@@ -1,9 +1,9 @@
 独立敌车识别靠近测试
 ==================
 
-入口 `car_approach_test.py`，纯状态判断 `behaviors/approach_car.py`，全部可调参数集中在项目根 `config/car_approach_test.json`。不接 app、match_run 或推能量块流程。
+入口 `car_approach_test.py`，纯状态判断 `behaviors/approach_car.py`，全部可调参数集中在项目根 `config/car_approach_test.json`。独立入口只负责靠近后停车。[台上比赛程序](vision/README.md)复用车框跟踪逻辑，并额外处理近距推车、触边和守边。
 
-默认假设车已在台上，只有一辆敌车。模型类别 car 代表检测到的小车，不具备自动敌我身份识别。程序在车框底部达到停车线且横向对准后停车结束。
+本程序没有防掉台保护，仅在平地测试，假设只有一辆敌车。模型类别 car 代表检测到的小车，不具备自动敌我身份识别。程序在车框底部达到停车线且横向对准后停车结束。
 
 先启动已有的小车识别服务（它独占相机，控制程序只读取本机HTTP结果）：
 
@@ -24,8 +24,10 @@ python3 -m fightcar.car_approach_test --observe
 实车运行命令（需先停止其他运动程序，板端需已有厂商uptech.py/libuptech.so）：
 
 ```bash
-sudo python3 -m fightcar.car_approach_test --hardware
+sudo python3 -m fightcar.car_approach_test --hardware --speed 450 --steer-gain 600
 ```
+
+行进纠偏增益默认 600。加 `--steer-gain 450` 可减小左右轮速差，设为 900 可对比原来的转弯幅度。该参数仅本次生效，不影响原地对准和搜索。
 
 Windows本地模拟，不连接板子、相机、HTTP或电机：
 
@@ -41,7 +43,7 @@ py -3 -m fightcar.car_approach_test
 | 配置 | 功能 | 示例值 |
 |---|---|---|
 | motion.forward_speed / near_speed | 前进基础/近处速度，驱动控制值 | 400 / 350 |
-| motion.turn_speed / steer_gain | 转向上限/横向误差增益 | 400 / 900 |
+| motion.turn_speed / steer_gain / align_steer_gain | 转向上限/行进纠偏增益/原地对准增益 | 400 / 600 / 900 |
 | motion.min_wheel_speed | 实际非零轮速最低值（停车仍为0） | 350 |
 | motion.aim_x | 车头前进轴在图像中的横向比例 | 0.5 |
 | motion.deadband / turn_only_error | 不微调的死区/只转不前进的偏差线 | 0.04 / 0.25 |

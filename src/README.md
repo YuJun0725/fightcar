@@ -4,10 +4,23 @@
 
 | 文件或目录 | 功能 |
 |---|---|
-| [board/](<board/README.md>) | 鲁班猫 Ubuntu 程序：运动计算、键盘控制、电机服务、传感器采集和厂商接口。 |
-| [desktop/](<desktop/README.md>) | Windows 上位机：小车操作，以及独立的传感器实验、绘图和数据分析。 |
+| [fightcar/](fightcar/vision/README.md) | 台上调度、视觉、车框跟踪与触边保护 |
+| [board/](board/README.md) | 鲁班猫上的底盘、键盘控制、传感器采集与厂商接口 |
+| [desktop/](desktop/README.md) | Windows 上位机和传感器实验工具 |
 
-运动计算与方向映射集中在 `board/keyboard_car.py`，服务端复用这些函数。
+## 台上程序分工
+
+| 修改内容 | 主要文件 |
+|---|---|
+| 启动参数、运行模式 | [push_test.py](fightcar/push_test.py) |
+| 相机采集、双类推理、融合 | [car_preview.py](fightcar/vision/car_preview.py) · [block_bridge.py](fightcar/vision/block_bridge.py) |
+| 视觉帧读取、方块选择 | [approach_test.py](fightcar/approach_test.py) · [target_selection.py](fightcar/target_selection.py) |
+| 搜索、跟车、推块、守边切换及提前停转 | [match_push.py](fightcar/match_push.py) |
+| 车框关联、连续纠偏、近距推车 | [approach_car.py](fightcar/behaviors/approach_car.py) |
+| 底盘控制权、触边复核及掉台检测 | [match_platform.py](fightcar/match_platform.py) · [edge_detection_and_recovery.py](fightcar/edge_detection_and_recovery.py) · [drop_detection_and_recovery.py](board/drop_detection_and_recovery.py) |
+| 轮速指令、总线调度和方向映射 | [drive.py](fightcar/control/drive.py) · [bus.py](fightcar/control/bus.py) · [motor_control.py](board/motor_control.py) |
+
+台上流程由 `match_platform.py` 先检查掉台与触边，保护逻辑未接管时再执行 `match_push.py` 的任务。单独运行 `push_test` 不包含登台。完整赛程入口见 [match_run.py](fightcar/match_run.py)，本次连续跟车开关由 `push_test` 提供。
 
 ## 视觉测试
 
