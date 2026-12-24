@@ -101,7 +101,9 @@ def main():
     from fightcar.match_log import MatchLog, TracedUpTech, trace_wheels
     from uptech import UpTech
 
-    options = entry.parse_args([])
+    climb_seconds = config.get("entry", {}).get("climb_seconds")
+    entry_args = [] if climb_seconds is None else ["--climb-seconds", str(climb_seconds)]
+    options = entry.parse_args(entry_args)
     cfg, alignment, ascent = entry.load_entry_config()
     capture_factory = partial(MatchCameraCapture, port=args.vision_port)
 

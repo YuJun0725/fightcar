@@ -15,6 +15,7 @@ from fightcar.photo_confirmation import read_batch
 
 
 PLATFORM_DROPPED = 75
+POST_PUSH_CLOCKWISE = WheelCommand(500, -500)
 
 
 class Position(Enum):
@@ -65,11 +66,14 @@ def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
         values = up.ADC_Get_All_Channel()
         return values[front_adc], values[rear_adc]
 
-    def apply_protection(wheels, **options):
-        # 触边动作沿用独立测试的车身方向，比赛任务保留自己的底盘映射。
+    def protection_wheels(wheels):
+        # 推块后转向也沿用触边恢复的顺逆时针映射。
         if config["drive"]["reverse"]:
-            wheels = WheelCommand(-wheels.left, -wheels.right)
-        return apply(wheels, **options)
+            return WheelCommand(-wheels.left, -wheels.right)
+        return wheels
+
+    def apply_protection(wheels, **options):
+        return apply(protection_wheels(wheels), **options)
 
     recovery = EdgeRecoveryController(config, apply_protection, clock=clock, log=log, confirm_front=True)
     position = PlatformPosition(recovery, clock(), trace=trace)
@@ -111,6 +115,13 @@ def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
                     interrupted_side = status.side
                     task.suspend(sampled_at)
                     log(f"位置 · 触边 · 暂停推块步骤「{task.phase.value}」 · {status.reason}")
+                    if interrupted_side == "front" and task.phase is PushPhase.PUSH:
+                        finished += 1
+                        target_id = task.target_id
+                        if target_id:
+                            excluded.add(target_id)
+                        target = f" · 排除方块 {target_id}" if target_id else ""
+                        log(f"确认第{finished}轮推块完成 · 直推前沿触边{target}")
             elif previous is Position.EDGE:
                 log("位置 · 台上 · 恢复结束")
                 if guarding and interrupted_side == status.side == "front":
@@ -118,20 +129,17 @@ def run_platform(up, config, apply, task, *, limit=0, clock=time.monotonic,
                 elif guarding:
                     task.restart(excluded, "跟车或守边时后方或两端触边，恢复后重新搜块")
                 elif interrupted_side == "front" and task.phase is PushPhase.PUSH:
-                    if task.has_pushed:
-                        finished += 1
-                        if task.target_id:
-                            excluded.add(task.target_id)
-                        log(f"完成第{finished}轮触边处理（方块掉落未确认）")
-                        if limit and finished >= limit:
-                            return True, f"已完成{finished}轮触边处理"
-                    task.restart(excluded, "直推时前沿触边，开始下一轮搜块")
+                    task.start_post_push_turn(excluded, sampled_at, protection_wheels(POST_PUSH_CLOCKWISE))
+                elif task.phase is PushPhase.POST_PUSH_TURN:
+                    task.restart(excluded, "推块后转向触边，恢复后重新搜块")
                 else:
                     task.resume(sampled_at)
             else:
                 result = task.tick(excluded)
                 if result is not None:
                     return result
+            if limit and finished >= limit and task.phase is PushPhase.SEARCH:
+                return True, f"已完成{finished}轮推块"
             sleep(max(0.0, EDGE_POLL_S - (clock() - cycle)))
     finally:
         stop_and_drain(apply, clock, sleep)

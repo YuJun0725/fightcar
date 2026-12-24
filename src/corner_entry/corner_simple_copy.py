@@ -192,8 +192,8 @@ def main():
                         help="靠墙前进控制值，默认 400")
     parser.add_argument("--climb-speed", type=int, default=1000,
                         help="倒车上台控制值，默认 450")
-    parser.add_argument("--climb-seconds", "--climb-timeout-s", type=float, default=1.3,
-                        help="倒车持续秒数，默认 2 秒")
+    parser.add_argument("--climb-seconds", "--climb-timeout-s", type=float, default=1.56,
+                        help="倒车上台持续时间，默认 %(default)g 秒")
     parser.add_argument("--turn", choices=("positive", "negative"), default="negative",
                         help="起始自转方向，默认 negative")
     args = parser.parse_args()

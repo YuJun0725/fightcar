@@ -10,6 +10,7 @@ from fightcar.models import WheelCommand
 
 
 CENTERED_ANGLE_DEG = 5.0
+POST_PUSH_TURN_S = 0.75
 # 仅 TRACK_CAR 使用。方块仍使用 self.motion 中的原始参数。
 CAR_SPEED_SCALE = 1.2
 CAR_STEER_STEP = 6
@@ -33,6 +34,7 @@ class PushPhase(Enum):
     PATROL = "巡逻换位"
     APPROACH = "对准并靠近"
     PUSH = "直推"
+    POST_PUSH_TURN = "推块后转向"
     TRACK_CAR = "跟踪敌方小车"
     GUARD_EDGE = "守边观察"
 
@@ -76,6 +78,7 @@ class PushTask:
         self.stop_requested_at = self.stopped_at = None
         self.motion_phase = None
         self.settling = False
+        self.forward_paused_for_vision = False
         if phase is PushPhase.TRACK_CAR and self.car_config:
             from fightcar.behaviors.approach_car import CarApproach
             self.tracker = CarApproach(self.car_config, push_through=True)
@@ -92,12 +95,19 @@ class PushTask:
         self.fresh_after = float("inf")
         self.last_seen = self.loss_deadline = self.vision_wait_started = None
         self.lost_move_requested_at = self.lost_move_started_at = None
-        self.has_pushed = False
         self.car_wait_started = self.last_car_stamp = None
         self.search_elapsed = 0.0
         self.trial_started_at = self.search_at = self.clock()
         self.reader.target_observed = False
         self._enter(PushPhase.SEARCH, self.search_at, reason)
+
+    def start_post_push_turn(self, excluded, now, wheels):
+        self.suspended_at = None
+        self.reader.selector.restart(float("inf"), excluded)
+        self.turn_wheels = wheels
+        self.motion_remaining = POST_PUSH_TURN_S
+        self._enter(PushPhase.POST_PUSH_TURN, now,
+                    f"顺时针旋转 {POST_PUSH_TURN_S * 1000:g} ms · 控制值 {abs(wheels.left)}")
 
     def guard_edge(self, excluded, now):
         # 保护层已完成短退、停车和光电复核。丢弃触边前的缓存与计时。
@@ -157,6 +167,7 @@ class PushTask:
             self.lost_move_started_at += paused_for
         self.motion_phase = None
         self.settling = False
+        self.forward_paused_for_vision = False
         if self.loss_deadline is not None:
             self.loss_deadline = now + self.motion["lost_timeout_s"]
         if self.step_search is not None:
@@ -166,6 +177,11 @@ class PushTask:
     def tick(self, excluded):
         """返回 None 表示继续执行，返回 (False, 原因) 表示本次任务失败。"""
         now = self.clock()
+        if self.phase is PushPhase.POST_PUSH_TURN:
+            if self._timed_motion(self.turn_wheels, now) and self._stop(now):
+                self.restart(excluded, "推块后转向结束，重新搜块")
+            return None
+
         view = self.reader.view
         if self.trace is not None:
             age = None if view is None else now - view.timestamp
@@ -264,7 +280,8 @@ class PushTask:
                     return False, "巡逻等待停稳后新画面超时，保持停车"
                 return None
         self.vision_wait_started = None
-        if view.distance_m is not None or self._timed_motion(self.config["patrol_speed"], now):
+        speed = self.config["patrol_speed"] * self.motion["forward_sign"]
+        if view.distance_m is not None or self._timed_motion(WheelCommand(speed, speed), now):
             self.apply(STOP)
             self.restart(excluded, "巡逻发现目标或换位完成")
         return None
@@ -479,8 +496,6 @@ class PushTask:
         ready = self._apply_motion(view, now, action, wheels)
         if ready is None:
             return None
-        if self.phase is PushPhase.PUSH and action == approach.APPROACH_PHASE and ready:
-            self.has_pushed = True
         if action == approach.LOST_ADVANCE_PHASE:
             if self.lost_move_requested_at is None:
                 self.lost_move_requested_at = now
@@ -492,14 +507,32 @@ class PushTask:
 
     def _apply_motion(self, view, now, action, wheels):
         if self.motion_phase is not None and action != self.motion_phase:
+            self.forward_paused_for_vision = (
+                self.phase in (PushPhase.APPROACH, PushPhase.PUSH)
+                and self.motion_phase == approach.APPROACH_PHASE and wheels == STOP
+            )
+            if self.forward_paused_for_vision:
+                self.log(f"靠近暂停 · {action}")
             self.motion_phase = None
             self.stop_requested_at = self.stopped_at = None
             self.settling = True
         if self.settling:
-            normal_tracking = self.phase is PushPhase.TRACK_CAR and not self.from_guard
-            settle_s = CAR_SETTLE_S if normal_tracking else approach.SETTLE_S
-            if self._stop(now) and view is not None and view.timestamp >= self.stopped_at + settle_s:
-                self.settling = False
+            if not self._stop(now) or view is None:
+                return None
+            if self.forward_paused_for_vision and view.distance_m is None:
+                return None
+            resume_forward = self.forward_paused_for_vision and action == approach.APPROACH_PHASE
+            # 同一锁定方块恢复测距后，同向前进只需零速发完后的新帧。
+            settle_s = approach.SETTLE_S
+            if resume_forward:
+                settle_s = 0.0
+            elif self.phase is PushPhase.TRACK_CAR and not self.from_guard:
+                settle_s = CAR_SETTLE_S
+            if view.timestamp <= self.stopped_at or view.timestamp < self.stopped_at + settle_s:
+                return None
+            if resume_forward:
+                self.log(f"靠近恢复 · 锁定方块重新测距 · 等待 {(now - self.stop_requested_at)*1000:.0f} ms")
+            self.settling = self.forward_paused_for_vision = False
             return None
         if action != self.motion_phase and wheels != STOP:
             if self.phase is PushPhase.TRACK_CAR:
@@ -520,14 +553,13 @@ class PushTask:
             raise TimeoutError("停车指令未能在时限内发完")
         return False
 
-    def _timed_motion(self, speed, now):
+    def _timed_motion(self, wheels, now):
         if self.motion_remaining <= 0 or (self.move_started_at is not None
                                         and now - self.move_started_at >= self.motion_remaining):
             return True
         if self.move_requested_at is None:
             self.move_requested_at = now
-        speed *= self.motion["forward_sign"]
-        ready = self.apply(WheelCommand(speed, speed))
+        ready = self.apply(wheels)
         if ready and self.move_started_at is None:
             self.move_started_at = self.clock()
         if self.move_started_at is None and self.clock() - self.move_requested_at >= STOP_TIMEOUT_S:

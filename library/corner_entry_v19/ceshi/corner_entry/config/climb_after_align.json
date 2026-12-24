@@ -9,6 +9,6 @@
   "retreat_timeout_s": 2.0,
   "retreat_front_min_cm": 15.0,
   "climb_speed": 1023,
-  "climb_timeout_s": 2.0,
+  "climb_timeout_s": 2.4,
   "verify_timeout_s": 1.5
 }

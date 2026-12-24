@@ -348,24 +348,38 @@ def run(args, cfg, alignment, ascent, read, apply, panel, visual, control, *, wa
 
     nav = corner.Navigator(cfg, ascent, read, nav_apply, log=lambda *_: None)
     nav.deadline = nav.clock() + cfg["timeout_s"]
+    threshold = cfg["climb_front_adc_threshold"]
     try:
-        if wall_climb_only:
-            nav.stop()
-            wait_view(nav, visual, nav.clock())
-        else:
-            seek_wall(nav, args, panel, visual, control)
-            direction = read_rear_route(nav, args, panel)
-            if direction:
-                reposition(nav, args, panel, visual, direction)
-                panel.log("边角移位结束，重新找围栏")
-                seek_wall(nav, args, panel, visual, control, second=True)
+        while True:
+            if wall_climb_only:
+                nav.stop()
+                wait_view(nav, visual, nav.clock())
+            else:
+                seek_wall(nav, args, panel, visual, control)
+                direction = read_rear_route(nav, args, panel)
+                if direction:
+                    reposition(nav, args, panel, visual, direction)
+                    panel.log("边角移位结束，重新找围栏")
+                    seek_wall(nav, args, panel, visual, control, second=True)
 
-        drive_to_wall(nav, args, panel, visual, control)
-        nav.phase = "倒车上台"
-        panel.log(f"开始倒车上台，控制值 {args.climb_speed}，持续 {args.climb_seconds:g} 秒")
-        move(nav, WheelCommand(-args.climb_speed, -args.climb_speed), args.climb_seconds,
-             visual, full_time=True)
-        panel.log("定时倒车结束，已停车")
+            drive_to_wall(nav, args, panel, visual, control)
+            nav.phase = "倒车上台"
+            panel.log(f"开始倒车上台，控制值 {args.climb_speed}，持续 {args.climb_seconds:g} 秒")
+            move(nav, WheelCommand(-args.climb_speed, -args.climb_speed), args.climb_seconds,
+                 visual, full_time=True)
+
+            # move 已发完两轮零速。用同一次 ADC 采样的三路原始值复核。
+            nav.phase = "冲台后前测距复核"
+            check_deadline(nav)
+            raw = read().raw
+            front = {cfg["adc"][name]: raw[corner.NAMES.index(name)]
+                     for name in ("low_left", "low_right", "high")}
+            readings = " ".join(f"ADC{channel}={value}" for channel, value in front.items())
+            panel.log(f"定时倒车结束，已停车 · 前测距 {readings} · 阈值 {threshold}")
+            if not all(value > threshold for value in front.values()):
+                return
+            panel.log("冲台未成功 · 前测距三路均高于阈值 · 重新执行完整自动上台")
+            wall_climb_only = False
     finally:
         nav.stop()
 
@@ -405,8 +419,8 @@ def parse_args(argv=None):
                         help="单次靠墙前进时间，默认 %(default)g 秒")
     parser.add_argument("--climb-speed", type=int, default=1000,
                         help="倒车上台控制值，默认 1000")
-    parser.add_argument("--climb-seconds", "--climb-timeout-s", type=float, default=1.3,
-                        help="倒车上台持续时间，默认 1.3 秒")
+    parser.add_argument("--climb-seconds", "--climb-timeout-s", type=float, default=1.56,
+                        help="倒车上台持续时间，默认 %(default)g 秒")
     parser.add_argument("--turn", choices=("positive", "negative"), default="negative",
                         help="没有明确边线时的搜索旋转方向，默认 negative")
     args = parser.parse_args(argv)
@@ -449,6 +463,9 @@ def load_entry_config():
     corner.require_distance_origins(cfg, alignment)
     if tuple(cfg["adc"][name] for name in ("left", "right", "high", "rear")) != (3, 4, 5, 6):
         raise ValueError("请核对上台配置，左、右、前高、车尾应为 ADC3、4、5、6")
+    threshold = cfg.setdefault("climb_front_adc_threshold", 300)
+    if type(threshold) is not int or not 0 <= threshold <= 65535:
+        raise ValueError("climb_front_adc_threshold 须为 0～65535 的整数")
     return cfg, alignment, ascent
 
 

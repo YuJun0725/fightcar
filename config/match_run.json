@@ -10,7 +10,7 @@
     "turn_speed": 500,
     "wall_speed": 600,
     "climb_speed": 1000,
-    "climb_seconds": 1.3,
+    "climb_seconds": 1.56,
     "turn": "negative"
   }
 }

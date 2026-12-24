@@ -1,4 +1,4 @@
-"""固定出发位上台试车。触发后全速直行 1.5 秒，然后停车退出。"""
+"""固定出发位上台试车。触发后全速直行 1.8 秒，然后停车退出。"""
 
 import argparse
 from contextlib import contextmanager, nullcontext
@@ -19,7 +19,7 @@ from fightcar.models import WheelCommand
 START_CHANNELS = (3, 7)
 BLOCKED_LEVELS = (0, 0)
 HOLD_S = 1.0
-RUN_S = 1.5
+RUN_S = 1.8
 # 上台沿与全局逻辑前进相反的方向执行。
 LAUNCH_WHEELS = WheelCommand(-MAX_WHEEL_SPEED, -MAX_WHEEL_SPEED)
 

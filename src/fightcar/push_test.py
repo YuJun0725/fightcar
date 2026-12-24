@@ -50,6 +50,26 @@ def add_block_id_args(parser):
     parser.add_argument("--neutral-tag-id", type=int, help="中立能量块 AprilTag ID，0～586")
 
 
+def add_car_args(parser):
+    parser.add_argument("--yolo-bridge", action="store_true",
+                        help="使用融合预览续跟方块。比赛模式可在画面无块时跟车")
+    parser.add_argument("--smooth-car", action="store_true", help="比赛跟车使用独立车框连续纠偏，近处继续推车")
+    parser.add_argument("--steer-gain", type=float, help="仅 --smooth-car 行进纠偏，默认使用独立跟车配置")
+    parser.add_argument("--legacy-car-align", action="store_true", help="恢复原近距对准容差并关闭提前停转")
+    car_speed = parser.add_mutually_exclusive_group()
+    car_speed.add_argument("--car-push-speed", type=int,
+                           help=f"连续跟车近距直推控制值 350～{MAX_SMOOTH_SPEED}，默认沿用 near_speed")
+    car_speed.add_argument("--legacy-car-speed", action="store_true", help="恢复连续跟车的旧版自动减速和轮速补偿")
+
+
+def validate_car_args(parser, args, *, match_protection):
+    if args.smooth_car and not (match_protection and args.yolo_bridge):
+        parser.error("--smooth-car 需要比赛保护和 --yolo-bridge")
+    if not args.smooth_car and (args.steer_gain is not None or args.car_push_speed is not None
+                                or args.legacy_car_speed or args.legacy_car_align):
+        parser.error("--steer-gain、--car-push-speed、--legacy-car-speed 或 --legacy-car-align 需要 --smooth-car")
+
+
 def load_motion_config(path, *, speed=None, enemy_tag_id=None, neutral_tag_id=None, smooth_car=False):
     limit = MAX_SMOOTH_SPEED if smooth_car else approach.MAX_APPROACH_SPEED
     motion = approach.load_config(path, speed_override=speed, target_tag_id=enemy_tag_id,
@@ -60,6 +80,33 @@ def load_motion_config(path, *, speed=None, enemy_tag_id=None, neutral_tag_id=No
         raise ValueError("敌方和中立能量块须使用不同的 AprilTag ID")
     motion["neutral_tag_id"] = neutral_tag_id
     return motion
+
+
+def load_bridge_config(path, motion):
+    options = json.loads(path.read_text(encoding="utf-8-sig"))
+    bridge_tag_id = options["target_tag_id"]
+    if (not .05 <= options["max_frame_age_s"] <= .5 or not .01 <= options["hold_s"] <= 1.
+            or type(bridge_tag_id) is not int
+            or bridge_tag_id not in (motion["target_tag_id"], motion["neutral_tag_id"])):
+        raise ValueError("请核对 config/block_bridge.json 的目标ID、帧龄和续跟时限，目标ID须是可选块之一")
+    return options
+
+
+def read_bridge_preview(port, bridge_tag_id, car_config=None, *, timeout=2):
+    from urllib.request import urlopen
+
+    endpoint = "detections" if car_config is not None else "block-targets"
+    with urlopen(f"http://127.0.0.1:{port}/api/{endpoint}", timeout=timeout) as response:
+        record = json.load(response)
+    if car_config is not None:
+        record, _ = approach.fused_car_frame(record, car_config)
+    if not isinstance(record, dict):
+        raise ValueError("融合预览响应无效")
+    stamp = record.get("timestamp_s")
+    if (record.get("state") != "live" or record.get("bridge_id") != bridge_tag_id
+            or type(stamp) not in (int, float) or not 0 <= time.monotonic() - stamp <= .5):
+        raise RuntimeError("请检查融合预览的目标ID和新鲜画面")
+    return record
 
 
 def load_config(path, *, speed=None, distance_cm=None, match_protection=False):
@@ -290,20 +337,12 @@ def main():
     parser.add_argument("--approach-config", type=Path, default=Path("config/approach_test.json"))
     parser.add_argument("--edge-config", type=Path, default=Path("config/edge_stop.json"))
     parser.add_argument("--speed", type=int, help=f"靠近速度，比赛模式也用于直推，--smooth-car 允许 350～{MAX_SMOOTH_SPEED}")
-    parser.add_argument("--smooth-car", action="store_true", help="比赛跟车使用独立车框连续纠偏，近处继续推车")
-    parser.add_argument("--steer-gain", type=float, help="仅 --smooth-car 行进纠偏，默认使用独立跟车配置")
-    parser.add_argument("--legacy-car-align", action="store_true", help="恢复原近距对准容差并关闭提前停转")
-    car_speed = parser.add_mutually_exclusive_group()
-    car_speed.add_argument("--car-push-speed", type=int,
-                           help=f"连续跟车近距直推控制值 350～{MAX_SMOOTH_SPEED}，默认沿用 near_speed")
-    car_speed.add_argument("--legacy-car-speed", action="store_true", help="恢复连续跟车的旧版自动减速和轮速补偿")
+    add_car_args(parser)
     parser.add_argument("--push-speed", type=int, help="独立试推使用的直推速度，1～512")
     parser.add_argument("--push-distance-cm", type=float, help="覆盖直推距离，比赛模式两档都使用该值（厘米）")
     parser.add_argument("--vision-port", type=int)
     parser.add_argument("--vision-only", action="store_true", help="平地纯视觉试推，不打开ADC或IO，无触边保护")
     parser.add_argument("--push-s", type=float, help="纯视觉直推秒数，默认0.5，不能超过push_timeout_s")
-    parser.add_argument("--yolo-bridge", action="store_true",
-                        help="使用融合预览续跟方块。比赛模式可在画面无块时跟车")
     parser.add_argument("--hardware", action="store_true", help="控制实车，默认仅用模拟输入")
     parser.add_argument("--platform-guard", action="store_true", help="组合入口：台上动作要求后IO4/6均在台内")
     parser.add_argument("--match-protection", action="store_true", help="比赛模式：并行监测触边和掉台")
@@ -312,11 +351,7 @@ def main():
     parser.add_argument("--measure", action="store_true", help="只读前方光电，不启动电机")
     add_block_id_args(parser)
     args = parser.parse_args()
-    if args.smooth_car and not (args.match_protection and args.yolo_bridge):
-        parser.error("--smooth-car 需要 --match-protection 和 --yolo-bridge")
-    if not args.smooth_car and (args.steer_gain is not None or args.car_push_speed is not None
-                                or args.legacy_car_speed or args.legacy_car_align):
-        parser.error("--steer-gain、--car-push-speed、--legacy-car-speed 或 --legacy-car-align 需要 --smooth-car")
+    validate_car_args(parser, args, match_protection=args.match_protection)
     if args.vision_only and (args.platform_guard or args.measure or args.match_protection):
         parser.error("--vision-only 与传感器测量、台面保护和比赛保护互斥")
     if args.push_s is not None and not args.vision_only:
@@ -382,24 +417,12 @@ def run_push(args, trace, *, log_output=False):
             prediction = "开启" if car["predictive_align"] else "关闭"
             log(f"近距纠偏容差 ±{car_config['arrival']['max_error']:.0%} · 提前停转{prediction}")
         if args.yolo_bridge:
-            options = json.loads(Path("config/block_bridge.json").read_text(encoding="utf-8-sig"))
+            options = load_bridge_config(Path("config/block_bridge.json"), motion)
             bridge_tag_id = options["target_tag_id"]
-            if (not .05 <= options["max_frame_age_s"] <= .5 or not .01 <= options["hold_s"] <= 1.
-                    or type(bridge_tag_id) is not int
-                    or bridge_tag_id not in (motion["target_tag_id"], motion["neutral_tag_id"])):
-                raise ValueError("请核对融合配置的目标ID、帧龄和续跟时限，目标ID须是可选块之一")
             motion.update(yolo_bridge=True, bridge_frame_age_s=options["max_frame_age_s"],
                           bridge_hold_s=options["hold_s"])
             if args.hardware and not args.measure:
-                from urllib.request import urlopen
-                endpoint = "detections" if car_config else "block-targets"
-                with urlopen(f"http://127.0.0.1:{args.vision_port}/api/{endpoint}", timeout=2) as response:
-                    initial = json.load(response)
-                if car_config:
-                    initial, _ = approach.fused_car_frame(initial, car_config)
-                if (initial.get("state") != "live" or initial.get("bridge_id") != bridge_tag_id
-                        or not 0 <= time.monotonic()-initial["timestamp_s"] <= .5):
-                    raise RuntimeError("请检查融合预览的目标ID和新鲜画面")
+                read_bridge_preview(args.vision_port, bridge_tag_id, car_config)
                 if args.match_protection:
                     print("YOLO短时续跟已启用，切换直推状态需要有效Tag测距", flush=True)
                 else:

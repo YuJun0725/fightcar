@@ -61,18 +61,17 @@ class FakePlatform:
             self.hit_at = self.ms + 550
         return True
 
-    def run(self, task, *, limit=0):
+    def run(self, task, *, limit=0, reverse=False, log=lambda _: None):
         cfg = {"front_adc": 7, "rear_adc": 8, "speed": 450,
-               "rear_photo": {"left_io": 6, "right_io": 4}, "drive": {"reverse": False}}
+               "rear_photo": {"left_io": 6, "right_io": 4}, "drive": {"reverse": reverse}}
         return run_platform(self, cfg, self.apply, task, limit=limit, clock=self.clock,
-                            sleep=self.sleep, log=lambda _: None)
+                            sleep=self.sleep, log=log)
 
 
 class TrackingTask:
-    def __init__(self, platform, phase, *, has_pushed=True):
+    def __init__(self, platform, phase):
         self.platform, self.phase = platform, phase
         self.target_id = "instance:1"
-        self.has_pushed = has_pushed
         self.events = []
         self.paused = False
 
@@ -99,6 +98,9 @@ class TrackingTask:
         self.paused = False
         self.phase = PushPhase.SEARCH
         self.events.append(("restart", set(excluded)))
+
+    def start_post_push_turn(self, excluded, now, wheels):
+        self.restart(excluded, "模拟转向结束")
 
 
 class VisionFeed:
@@ -156,7 +158,6 @@ class PushTaskTests(unittest.TestCase):
                 task.tick(set())
                 self.assertEqual(task.phase, PushPhase.SEARCH)
                 self.assertEqual(platform.commands[-1][1], STOP)
-                self.assertFalse(task.has_pushed)
 
     def tracking(self):
         platform = FakePlatform()
@@ -427,15 +428,18 @@ class PushTaskTests(unittest.TestCase):
                 feed.publish(platform.clock(), 0.5)
             else:
                 feed.publish(platform.clock(), 0.19)
-                if task.has_pushed and platform.hit_at is None:
+                if task.phase is PushPhase.PUSH and platform.hit_at is None:
                     platform.hit_at = platform.ms + 100
             return sample_io()
 
         platform.ADC_IO_GetAllInputLevel = sample_and_publish
-        self.assertEqual(platform.run(task, limit=1), (True, "已完成1轮触边处理"))
-        expected = [PushPhase.SEARCH, PushPhase.CONFIRM, PushPhase.APPROACH, PushPhase.PUSH]
+        self.assertEqual(platform.run(task, limit=1), (True, "已完成1轮推块"))
+        expected = [PushPhase.SEARCH, PushPhase.CONFIRM, PushPhase.APPROACH, PushPhase.PUSH,
+                    PushPhase.POST_PUSH_TURN]
         self.assertEqual(list(dict.fromkeys(phases)), expected)
-        self.assertTrue(task.has_pushed)
+        self.assertEqual(task.phase, PushPhase.SEARCH)
+        self.assertEqual(feed.selector.exclude_ids, {"instance:1"})
+        self.assertIn(APPROACH_FORWARD, [wheels for _, wheels, _ in platform.commands])
         self.assertEqual(platform.commands[-1][1], STOP)
 
     def test_resume_push_keeps_lock_and_requires_fresh_vision(self):
@@ -447,7 +451,7 @@ class PushTaskTests(unittest.TestCase):
             task.tick(excluded)
             platform.sleep(0.01)
         self.assertEqual(task.phase, PushPhase.PUSH)
-        self.assertTrue(task.has_pushed)
+        self.assertEqual(platform.commands[-1][1], APPROACH_FORWARD)
 
         task.suspend(platform.clock())
         platform.sleep(2)
@@ -464,6 +468,46 @@ class PushTaskTests(unittest.TestCase):
                 break
         self.assertEqual(platform.commands[-1][1], APPROACH_FORWARD)
         self.assertEqual(task.target_id, "instance:1")
+
+    def test_block_visual_pause_requires_new_range_after_zero(self):
+        for angle, recovered in ((0., APPROACH_FORWARD), (35., WheelCommand(-400, 400))):
+            with self.subTest(angle=angle):
+                platform = FakePlatform()
+                task, feed = make_push_task(platform)
+                for _ in range(30):
+                    feed.publish(platform.clock(), .37)
+                    task.tick(set())
+                    platform.sleep(.01)
+                self.assertEqual(task.phase, PushPhase.PUSH)
+
+                def delayed_stop(wheels):
+                    platform.apply(wheels)
+                    return wheels != STOP or platform.ms >= 500
+
+                task.apply = delayed_stop
+
+                def sample(ms, stamp, distance=.37):
+                    platform.ms = ms
+                    feed.publish(stamp, distance)
+                    if distance is not None:
+                        feed.view = replace(feed.view, angle_deg=angle)
+                    task.tick(set())
+                    return platform.commands[-1][1]
+
+                self.assertEqual(sample(320, .32, None), STOP)
+                self.assertEqual(sample(450, .45), STOP)
+                self.assertEqual(sample(500, .49), STOP)
+                self.assertEqual(sample(510, .50), STOP)
+                self.assertEqual(sample(520, .52, None), STOP)
+                self.assertEqual(sample(530, .53), STOP)
+                if angle:
+                    self.assertEqual(sample(540, .53), STOP)
+                    self.assertEqual(sample(610, .61), STOP)
+                    self.assertEqual(sample(630, .63), STOP)
+                    self.assertEqual(sample(640, .63), recovered)
+                else:
+                    self.assertEqual(sample(540, .53), recovered)
+                self.assertEqual((task.phase, task.target_id), (PushPhase.PUSH, "instance:1"))
 
     def test_push_boundary_preserves_movement_and_handles_angle_and_lost_target(self):
         platform = FakePlatform()
@@ -495,7 +539,6 @@ class PushTaskTests(unittest.TestCase):
         commands_before = len(platform.commands)
         tick(0.4, 30.0)
         self.assertEqual(task.phase, PushPhase.PUSH)
-        self.assertTrue(task.has_pushed)
         self.assertEqual([wheels for _, wheels, _ in platform.commands[commands_before:]],
                          [WheelCommand(293, 607)])
 
@@ -1177,6 +1220,8 @@ class MatchPlatformTests(unittest.TestCase):
                         expected = ("guard" if side == "front" else "restart", set())
                     elif phase is PushPhase.PUSH and side == "front":
                         expected = ("restart", {"instance:1"})
+                    elif phase is PushPhase.POST_PUSH_TURN:
+                        expected = ("restart", set())
                     else:
                         expected = ("resume", phase)
                     self.assertEqual(task.events, [("suspend", phase), expected])
@@ -1200,18 +1245,68 @@ class MatchPlatformTests(unittest.TestCase):
                     self.assertEqual(after_hit[resumed_at - 1][1], STOP)
                     self.assertEqual(after_hit[-1][1], STOP)
 
-    def test_front_edge_during_push_before_commands_are_sent_restarts_without_counting(self):
+    def test_confirmed_push_edge_completes_round_and_turn_waits_for_both_wheels(self):
         platform = FakePlatform()
-        task = TrackingTask(platform, PushPhase.PUSH, has_pushed=False)
-        self.assertEqual(platform.run(task, limit=1), (True, "task resumed"))
-        self.assertEqual(task.events[-1], ("restart", set()))
+        platform.hit_at = 0
+        requested, logs = [], []
+        apply = platform.apply
+        clockwise = WheelCommand(-500, 500)  # 板端配置 drive.reverse=true。
 
-    def test_single_push_ends_after_front_edge_recovery(self):
-        platform = FakePlatform()
-        task = TrackingTask(platform, PushPhase.PUSH)
-        self.assertEqual(platform.run(task, limit=1), (True, "已完成1轮触边处理"))
-        self.assertEqual(task.events, [("suspend", PushPhase.PUSH)])
+        def delayed_turn(wheels, **kwargs):
+            apply(wheels, **kwargs)
+            if wheels == clockwise:
+                requested.append(platform.ms)
+                return platform.ms - requested[0] >= 50
+            return True
+
+        platform.apply = delayed_turn
+        task, feed = make_push_task(platform)
+        task.phase = PushPhase.PUSH
+        feed.selector.locked_id = "instance:1"
+
+        def log(message):
+            logs.append((platform.ms, message))
+
+        self.assertEqual(platform.run(task, limit=1, reverse=True, log=log), (True, "已完成1轮推块"))
+        confirmed = next(ms for ms, s in logs if "确认第1轮推块完成" in s)
+        recovered = next(ms for ms, s in logs if "位置 · 台上 · 恢复结束" in s)
+        stopped = next(ms for ms, wheels, _ in platform.commands if ms > requested[-1] and wheels == STOP)
+        self.assertLess(confirmed, recovered)
+        self.assertLess(recovered, requested[0])
+        self.assertIn(stopped - requested[0], range(800, 811))
+        self.assertEqual(task.phase, PushPhase.SEARCH)
+        self.assertEqual(feed.selector.exclude_ids, {"instance:1"})
         self.assertEqual(platform.commands[-1][1], STOP)
+
+    def test_post_push_turn_can_be_interrupted_by_a_second_front_edge(self):
+        platform = FakePlatform()
+        platform.hit_at = 0
+        logs = []
+        task, feed = make_push_task(platform, log=logs.append)
+        task.phase = PushPhase.PUSH
+        feed.selector.locked_id = "instance:1"
+        sample_io = platform.ADC_IO_GetAllInputLevel
+        clockwise = WheelCommand(500, -500)
+
+        def inputs():
+            pins = sample_io()
+            started = task.move_started_at
+            if task.phase is PushPhase.POST_PUSH_TURN and started is not None:
+                age = platform.clock() - started
+                if 0.15 <= age < 0.4:
+                    pins[1] = pins[2] = 1
+            return pins
+
+        platform.ADC_IO_GetAllInputLevel = inputs
+        self.assertEqual(platform.run(task, limit=1, log=logs.append), (True, "已完成1轮推块"))
+        commands = platform.commands
+        began = next(ms for ms, wheels, _ in commands if wheels == clockwise)
+        stopped = next(ms for ms, wheels, _ in commands if ms > began and wheels == STOP)
+        self.assertIn(stopped - began, range(150, 161))
+        self.assertTrue(all(wheels != clockwise for ms, wheels, _ in commands if ms >= stopped))
+        self.assertEqual(sum("轮推块完成" in line for line in logs), 1)
+        self.assertTrue(any("推块后转向触边，恢复后重新搜块" in line for line in logs))
+        self.assertEqual(feed.selector.exclude_ids, {"instance:1"})
 
     def test_drop_cancels_edge_recovery_while_task_is_suspended(self):
         platform = FakePlatform(falls=True)

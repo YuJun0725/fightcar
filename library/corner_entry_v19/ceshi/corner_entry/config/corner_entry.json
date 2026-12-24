@@ -7,6 +7,7 @@
     "right": 4,
     "rear": 6
   },
+  "climb_front_adc_threshold": 300,
   "calibration_overrides": {
     "left": {
       "points": [

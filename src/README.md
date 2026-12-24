@@ -20,7 +20,7 @@
 | 底盘控制权、触边复核及掉台检测 | [match_platform.py](fightcar/match_platform.py) · [edge_detection_and_recovery.py](fightcar/edge_detection_and_recovery.py) · [drop_detection_and_recovery.py](board/drop_detection_and_recovery.py) |
 | 轮速指令、总线调度和方向映射 | [drive.py](fightcar/control/drive.py) · [bus.py](fightcar/control/bus.py) · [motor_control.py](board/motor_control.py) |
 
-台上流程由 `match_platform.py` 先检查掉台与触边，保护逻辑未接管时再执行 `match_push.py` 的任务。单独运行 `push_test` 不包含登台。完整赛程入口见 [match_run.py](fightcar/match_run.py)，本次连续跟车开关由 `push_test` 提供。
+台上流程由 `match_platform.py` 先检查掉台与触边，控制权空闲时再执行 `match_push.py` 的任务。完整赛程可从 `match_run` 一次启动，使用 `--yolo-bridge --smooth-car` 启用融合和连续跟车。单独测试台上动作使用 `push_test`。[比赛入口](fightcar/match_run.py) · [运行命令](fightcar/vision/README.md)
 
 ## 视觉测试
 
